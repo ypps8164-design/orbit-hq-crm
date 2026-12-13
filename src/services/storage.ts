@@ -1,8 +1,9 @@
 import type { CrmData } from '../types/crm'
-import { createDemoData, createEmptyData } from '../data/demoData'
+import { CURRENT_DATA_VERSION, createInitialData } from '../data/demoData'
 import { getTodayDateString } from '../utils/billing'
 
-const STORAGE_KEY = 'orbit_hq_crm_v1'
+const LEGACY_STORAGE_KEYS = ['orbit_hq_crm_v1']
+const STORAGE_KEY = 'orbit_hq_crm_v2'
 
 /**
  * 抽離式資料存取介面：
@@ -23,7 +24,6 @@ export interface CrmStorageAdapter {
   load(): CrmData
   save(data: CrmData): void
   clear(): CrmData
-  resetDemo(): CrmData
   exportJson(data: CrmData): string
   parseImportJson(rawJson: string): CrmData
 }
@@ -41,23 +41,34 @@ function isValidCrmData(value: unknown): value is CrmData {
   )
 }
 
+function purgeLegacyDemoCache(): void {
+  try {
+    for (const oldKey of LEGACY_STORAGE_KEYS) {
+      window.localStorage.removeItem(oldKey)
+    }
+  } catch {
+    // Ignore storage cleanup errors
+  }
+}
+
 class LocalStorageAdapter implements CrmStorageAdapter {
   load(): CrmData {
+    purgeLegacyDemoCache()
     try {
       const raw = window.localStorage.getItem(STORAGE_KEY)
       if (!raw) {
-        const demo = createDemoData()
-        this.save(demo)
-        return demo
+        const initial = createInitialData()
+        this.save(initial)
+        return initial
       }
       const parsed: unknown = JSON.parse(raw)
-      if (isValidCrmData(parsed)) {
+      if (isValidCrmData(parsed) && parsed.version >= CURRENT_DATA_VERSION) {
         return parsed
       }
     } catch {
-      // Fallback to demo data if local storage is unavailable or corrupted
+      // Fallback to clean initial state if storage is unavailable or corrupted
     }
-    const fallback = createDemoData()
+    const fallback = createInitialData()
     this.save(fallback)
     return fallback
   }
@@ -66,7 +77,7 @@ class LocalStorageAdapter implements CrmStorageAdapter {
     try {
       const payload: CrmData = {
         ...data,
-        version: 1,
+        version: CURRENT_DATA_VERSION,
         updatedAt: new Date().toISOString(),
       }
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
@@ -76,21 +87,17 @@ class LocalStorageAdapter implements CrmStorageAdapter {
   }
 
   clear(): CrmData {
-    const empty = createEmptyData()
+    purgeLegacyDemoCache()
+    const empty = createInitialData()
     this.save(empty)
     return empty
-  }
-
-  resetDemo(): CrmData {
-    const demo = createDemoData()
-    this.save(demo)
-    return demo
   }
 
   exportJson(data: CrmData): string {
     return JSON.stringify(
       {
         ...data,
+        version: CURRENT_DATA_VERSION,
         exportedAt: new Date().toISOString(),
       },
       null,
@@ -105,7 +112,7 @@ class LocalStorageAdapter implements CrmStorageAdapter {
     }
     return {
       ...parsed,
-      version: 1,
+      version: CURRENT_DATA_VERSION,
       updatedAt: new Date().toISOString(),
     }
   }

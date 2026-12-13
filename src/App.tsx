@@ -48,7 +48,6 @@ function AuthenticatedCrmApp({ onLockLogout }: AuthenticatedCrmAppProps) {
     toggleInternalApp,
     importJsonData,
     clearAllData,
-    resetDemoData,
   } = useCrmStore()
 
   const { toast, showToast } = useToast()
@@ -135,7 +134,6 @@ function AuthenticatedCrmApp({ onLockLogout }: AuthenticatedCrmAppProps) {
             onSetTestimonialStatus={setClientTestimonialStatus}
             onImportJson={importJsonData}
             onClearAll={clearAllData}
-            onResetDemo={resetDemoData}
             onLockLogout={onLockLogout}
             onShowToast={showToast}
           />

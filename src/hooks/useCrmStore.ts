@@ -642,11 +642,6 @@ export function useCrmStore() {
     setData(empty)
   }, [])
 
-  const resetDemoData = useCallback(() => {
-    const demo = storageService.resetDemo()
-    setData(demo)
-  }, [])
-
   const cloudSync = useMemo<CloudSyncState>(
     () => ({
       config: gasConfig,
@@ -685,6 +680,5 @@ export function useCrmStore() {
     toggleInternalApp,
     importJsonData,
     clearAllData,
-    resetDemoData,
   }
 }

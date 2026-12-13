@@ -3,6 +3,7 @@ import {
   type Client,
   type CrmData,
 } from '../types/crm'
+import { CURRENT_DATA_VERSION } from '../data/demoData'
 
 const GAS_CONFIG_KEY = 'orbit_hq_crm_gas_config_v1'
 
@@ -96,7 +97,7 @@ function normalizeRemoteData(raw: CrmData): CrmData {
   }))
 
   return {
-    version: raw.version || 1,
+    version: Math.max(Number(raw.version) || 0, CURRENT_DATA_VERSION),
     updatedAt: raw.updatedAt || new Date().toISOString(),
     leads: Array.isArray(raw.leads) ? raw.leads : [],
     clients: normalizedClients,
@@ -198,7 +199,7 @@ export class GasStorageAdapter {
         token: config.apiToken.trim() || undefined,
         data: {
           ...data,
-          version: 1,
+          version: CURRENT_DATA_VERSION,
           updatedAt: new Date().toISOString(),
         },
       }),

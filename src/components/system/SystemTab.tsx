@@ -9,7 +9,6 @@ import {
   ExternalLink,
   Layers,
   LogOut,
-  RotateCcw,
   Settings2,
   Trash2,
   Upload,
@@ -57,7 +56,6 @@ interface SystemTabProps {
   ) => void
   onImportJson: (rawJson: string) => void
   onClearAll: () => void
-  onResetDemo: () => void
   onLockLogout: () => void
   onShowToast: (text: string, tone?: 'default' | 'success' | 'warning') => void
 }
@@ -88,7 +86,6 @@ export function SystemTab({
   onSetTestimonialStatus,
   onImportJson,
   onClearAll,
-  onResetDemo,
   onLockLogout,
   onShowToast,
 }: SystemTabProps) {
@@ -526,46 +523,26 @@ export function SystemTab({
             onClick={() => {
               if (
                 window.confirm(
-                  '確定要清空所有示範與客戶資料嗎？建議先匯出 JSON 備份。',
+                  '確定要清空所有潛客、客戶與微調資料嗎？建議先匯出 JSON 備份（內部 App 額度設定將保留）。',
                 )
               ) {
                 onClearAll()
-                onShowToast('已清空所有資料，可重新建立正式名單')
+                onShowToast('已清空所有客戶資料，內部系統額度已保留')
               }
             }}
             className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-rose-200 bg-rose-50 px-4 text-sm font-semibold text-rose-700 transition-all duration-150 hover:bg-rose-100/70 active:scale-[0.98]"
           >
             <Trash2 className="h-4 w-4 shrink-0" strokeWidth={1.9} />
-            <span>清空範例資料</span>
+            <span>清空所有資料</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              if (
-                window.confirm(
-                  '確定要重新載入預設示範資料嗎？這會覆蓋目前的本機資料。',
-                )
-              ) {
-                onResetDemo()
-                onShowToast('已重新載入預設繁中示範資料', 'success')
-              }
-            }}
-            className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-[#334155] transition-all duration-150 hover:bg-slate-50 active:scale-[0.98]"
-          >
-            <RotateCcw className="h-4 w-4 shrink-0" strokeWidth={1.9} />
-            <span>重載示範資料</span>
-          </button>
-        </div>
-
-        <div className="mt-3 border-t border-slate-200/70 pt-3">
           <button
             type="button"
             onClick={onLockLogout}
-            className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-[#1C2541]/20 bg-[#F4F6FA] px-4 text-sm font-semibold text-[#1C2541] transition-all duration-150 hover:bg-slate-200/70 active:scale-[0.98]"
+            className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-[#1C2541]/20 bg-[#F4F6FA] px-4 text-sm font-semibold text-[#1C2541] transition-all duration-150 hover:bg-slate-200/70 active:scale-[0.98]"
           >
             <LogOut className="h-4 w-4 shrink-0" strokeWidth={2} />
-            <span>手動登出並鎖定此裝置</span>
+            <span>手動登出並鎖定</span>
           </button>
         </div>
       </article>
