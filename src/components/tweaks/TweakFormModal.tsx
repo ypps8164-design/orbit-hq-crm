@@ -11,6 +11,7 @@ import { FullScreenModal } from '../layout/FullScreenModal'
 
 interface TweakFormModalProps {
   open: boolean
+  isAdmin: boolean
   client: Client | null
   selectedMonth: string
   existingCountInMonth: number
@@ -20,6 +21,7 @@ interface TweakFormModalProps {
 
 export function TweakFormModal({
   open,
+  isAdmin,
   client,
   selectedMonth,
   existingCountInMonth,
@@ -58,7 +60,7 @@ export function TweakFormModal({
       status,
       billingType,
       extraQuoteAmount:
-        billingType === 'extra_quote' && parsedAmount > 0
+        isAdmin && billingType === 'extra_quote' && parsedAmount > 0
           ? parsedAmount
           : undefined,
     })
@@ -197,7 +199,7 @@ export function TweakFormModal({
           </div>
         </div>
 
-        {billingType === 'extra_quote' && (
+        {isAdmin && billingType === 'extra_quote' && (
           <div>
             <label
               htmlFor="tweak-quote"

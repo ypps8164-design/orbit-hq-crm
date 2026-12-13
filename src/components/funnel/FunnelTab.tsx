@@ -21,6 +21,7 @@ import { FullScreenModal } from '../layout/FullScreenModal'
 import { LeadFormModal } from './LeadFormModal'
 
 interface FunnelTabProps {
+  isAdmin: boolean
   leads: Lead[]
   founderClientsCount: number
   onAddLead: (input: Omit<Lead, 'id' | 'createdAt'>) => void
@@ -42,6 +43,7 @@ const STAGE_BADGE_STYLE: Record<LeadStage, string> = {
 }
 
 export function FunnelTab({
+  isAdmin,
   leads,
   founderClientsCount,
   onAddLead,
@@ -131,7 +133,9 @@ export function FunnelTab({
     if (!convertTarget) return
     onConvertLeadToClient(convertTarget.id, selectedPlan)
     onShowToast(
-      `已簽約並同步建立至「開通」與「帳務」清單`,
+      isAdmin
+        ? `已簽約並同步建立至「開通」與「帳務」清單`
+        : `已簽約並同步建立至「開通」清單`,
       'success',
     )
     setConvertTarget(null)
@@ -256,6 +260,12 @@ export function FunnelTab({
                       {lead.notes}
                     </p>
                   )}
+
+                  {lead.updatedBy && (
+                    <p className="mt-2.5 text-[11px] text-[#94A3B8]">
+                      最後更新：{lead.updatedBy}
+                    </p>
+                  )}
                 </div>
 
                 {/* Bottom Action Row */}
@@ -360,7 +370,9 @@ export function FunnelTab({
         title="推進至已簽約"
         subtitle={
           convertTarget
-            ? `是否同步將「${convertTarget.venueName}」建立到開通與帳務清單？`
+            ? isAdmin
+              ? `是否同步將「${convertTarget.venueName}」建立到開通與帳務清單？`
+              : `是否同步將「${convertTarget.venueName}」建立到開通清單？`
             : undefined
         }
         onClose={() => setConvertTarget(null)}
@@ -378,54 +390,60 @@ export function FunnelTab({
               onClick={handleConfirmConvert}
               className="min-h-[44px] whitespace-nowrap shrink-0 rounded-xl bg-[#1C2541] px-4 text-sm font-semibold text-white transition-all duration-150 hover:bg-[#26355D] active:scale-[0.98]"
             >
-              確認並建立開通與帳務
+              {isAdmin ? '確認並建立開通與帳務' : '確認並建立開通清單'}
             </button>
           </div>
         }
       >
-        <div className="space-y-4">
-          <div className="rounded-xl border border-[#E5B85B]/40 bg-[#E5B85B]/10 p-3.5 text-xs leading-relaxed text-[#78530E]">
-            自動建立後，系統會立即於「開通」建立 7 項 SOP 檢核表，並於「帳務」套用所選方案與 6 個月合約起算。
-          </div>
+        {isAdmin ? (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-[#E5B85B]/40 bg-[#E5B85B]/10 p-3.5 text-xs leading-relaxed text-[#78530E]">
+              自動建立後，系統會立即於「開通」建立 7 項 SOP 檢核表，並於「帳務」套用所選方案與 6 個月合約起算。
+            </div>
 
-          <div>
-            <span className="mb-2 block text-xs font-semibold text-[#334155]">
-              選擇簽約方案（創始方案已用 {founderClientsCount} / 3 席）
-            </span>
-            <div className="grid grid-cols-1 gap-2.5">
-              {(['founder', 'standard'] as PlanType[]).map((planKey) => {
-                const cfg = PLAN_CONFIG[planKey]
-                const active = selectedPlan === planKey
-                return (
-                  <button
-                    key={planKey}
-                    type="button"
-                    onClick={() => setSelectedPlan(planKey)}
-                    className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-all duration-150 active:scale-[0.99] ${
-                      active
-                        ? 'border-[#1C2541] bg-[#1C2541]/[0.04] ring-1 ring-[#1C2541]'
-                        : 'border-slate-200 bg-white hover:bg-slate-50'
-                    }`}
-                  >
-                    <div className="flex w-full items-center justify-between gap-2">
-                      <span className="text-sm font-bold text-[#0F172A] whitespace-nowrap">
-                        {cfg.name}
-                      </span>
-                      <span className="whitespace-nowrap shrink-0 rounded-full bg-[#F4F6FA] px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-[#1C2541]">
-                        建置費 NT$ {cfg.setupFee.toLocaleString('zh-TW')}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs text-[#334155]">
-                      {planKey === 'founder'
-                        ? '前 3 個月 NT$ 2,000／月，第 4 個月起恢復 NT$ 3,000／月（最低合約 6 個月）'
-                        : '每月 NT$ 3,000／月（最低合約 6 個月）'}
-                    </p>
-                  </button>
-                )
-              })}
+            <div>
+              <span className="mb-2 block text-xs font-semibold text-[#334155]">
+                選擇簽約方案（創始方案已用 {founderClientsCount} / 3 席）
+              </span>
+              <div className="grid grid-cols-1 gap-2.5">
+                {(['founder', 'standard'] as PlanType[]).map((planKey) => {
+                  const cfg = PLAN_CONFIG[planKey]
+                  const active = selectedPlan === planKey
+                  return (
+                    <button
+                      key={planKey}
+                      type="button"
+                      onClick={() => setSelectedPlan(planKey)}
+                      className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition-all duration-150 active:scale-[0.99] ${
+                        active
+                          ? 'border-[#1C2541] bg-[#1C2541]/[0.04] ring-1 ring-[#1C2541]'
+                          : 'border-slate-200 bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex w-full items-center justify-between gap-2">
+                        <span className="text-sm font-bold text-[#0F172A] whitespace-nowrap">
+                          {cfg.name}
+                        </span>
+                        <span className="whitespace-nowrap shrink-0 rounded-full bg-[#F4F6FA] px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-[#1C2541]">
+                          建置費 NT$ {cfg.setupFee.toLocaleString('zh-TW')}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-[#334155]">
+                        {planKey === 'founder'
+                          ? '前 3 個月 NT$ 2,000／月，第 4 個月起恢復 NT$ 3,000／月（最低合約 6 個月）'
+                          : '每月 NT$ 3,000／月（最低合約 6 個月）'}
+                      </p>
+                    </button>
+                  )
+                })}
+              </div>
             </div>
           </div>
-        </div>
+        ) : (
+          <div className="rounded-xl border border-[#E5B85B]/40 bg-[#E5B85B]/10 p-3.5 text-xs leading-relaxed text-[#78530E]">
+            自動建立後，系統會立即於「開通」清單為該場館建立 7 項單租戶導入 SOP 檢核表，方便您接續執行上線交付作業。
+          </div>
+        )}
       </FullScreenModal>
     </section>
   )

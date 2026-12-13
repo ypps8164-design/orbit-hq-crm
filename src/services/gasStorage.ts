@@ -1,9 +1,11 @@
 import {
   createEmptyOnboardingSteps,
+  type Account,
   type Client,
   type CrmData,
 } from '../types/crm'
 import { CURRENT_DATA_VERSION } from '../data/demoData'
+import { normalizeAccounts } from './authLock'
 
 const GAS_CONFIG_KEY = 'orbit_hq_crm_gas_config_v1'
 
@@ -22,6 +24,11 @@ export interface GasPingResult {
 export interface GasLoadResult {
   initialized: boolean
   data: CrmData
+  serverTime: string
+}
+
+export interface GasAccountsResult {
+  accounts: Account[]
   serverTime: string
 }
 
@@ -111,6 +118,7 @@ function normalizeRemoteData(raw: CrmData): CrmData {
         ? raw.settings.internalApps
         : [],
     },
+    accounts: normalizeAccounts(raw.accounts),
   }
 }
 
@@ -153,7 +161,45 @@ export class GasStorageAdapter {
     const parsed = await parseGasJsonResponse<GasPingResult>(res)
     return {
       spreadsheetName: parsed.spreadsheetName || 'Google Sheets',
-      sheets: parsed.sheets || ['Leads', 'Clients', 'Tweaks', 'Settings'],
+      sheets: parsed.sheets || [
+        'Leads',
+        'Clients',
+        'Tweaks',
+        'Settings',
+        'Accounts',
+      ],
+      serverTime: parsed.serverTime || new Date().toISOString(),
+    }
+  }
+
+  /**
+   * 僅於登入畫面拉取帳號清單（不含任何客戶或財務資料），
+   * 讓代理人在他處改密碼或被停用後，其他裝置可立即同步最新驗證狀態。
+   */
+  async loadAccountsOnly(config: GasConfig): Promise<GasAccountsResult | null> {
+    if (!config.enabled || !config.webAppUrl.trim()) return null
+    const urlError = validateGasUrl(config.webAppUrl)
+    if (urlError) return null
+
+    const target = new URL(config.webAppUrl.trim())
+    target.searchParams.set('action', 'accounts')
+    if (config.apiToken.trim()) {
+      target.searchParams.set('token', config.apiToken.trim())
+    }
+
+    const res = await fetch(target.toString(), {
+      method: 'GET',
+      redirect: 'follow',
+    })
+    const parsed = await parseGasJsonResponse<{
+      accounts?: Account[]
+      serverTime?: string
+    }>(res)
+    if (!Array.isArray(parsed.accounts) || parsed.accounts.length === 0) {
+      return null
+    }
+    return {
+      accounts: normalizeAccounts(parsed.accounts),
       serverTime: parsed.serverTime || new Date().toISOString(),
     }
   }

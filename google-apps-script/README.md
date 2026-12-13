@@ -1,6 +1,6 @@
 # 星軌 ORBIT｜Google Sheets + Apps Script 雲端資料庫部署指南
 
-本專案已內建 `Google Apps Script Web App` 雲端同步服務（[gasStorage.ts](../src/services/gasStorage.ts)），底層對應一份 Google 試算表的四個分頁：`Leads`、`Clients`、`Tweaks`、`Settings`。
+本專案已內建 `Google Apps Script Web App` 雲端同步服務（[gasStorage.ts](../src/services/gasStorage.ts)），底層對應一份 Google 試算表的五個分頁：`Leads`、`Clients`、`Tweaks`、`Settings`、`Accounts`（自動儲存團隊帳號、雜湊密碼與啟用狀態，跨裝置即時同步）。
 
 ## 步驟一：建立 Google 試算表與 Apps Script
 

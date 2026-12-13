@@ -1,20 +1,17 @@
 /**
- * 星軌 ORBIT｜總部客戶管理系統 (HQ CRM) — Google Apps Script Web App 後端
+ * 星軌 ORBIT｜總部客戶管理系統 (HQ CRM) — Google Apps Script Web App 後端 v2
  *
- * 對應 Google Sheets 四個分頁：
- *   1. Leads     — 潛在客戶追蹤漏斗
- *   2. Clients   — 正式客戶（開通 SOP、合約帳務、系統維運）
- *   3. Tweaks    — 每月微調紀錄
+ * 對應 Google Sheets 五個分頁：
+ *   1. Leads     — 潛在客戶追蹤漏斗（含最後操作人 updatedBy）
+ *   2. Clients   — 正式客戶（開通 SOP、合約帳務、系統維運、最後操作人 updatedBy）
+ *   3. Tweaks    — 每月微調紀錄（含最後操作人 updatedBy）
  *   4. Settings  — 系統設定（App 額度上限、內部系統清單、初始化標記）
+ *   5. Accounts  — 團隊帳號與雜湊密碼、啟用狀態、版本控管（供跨裝置即時同步）
  *
- * 部署方式：
- *   1. 建立一份新的 Google 試算表，點選「擴充功能」→「Apps Script」
- *   2. 將本檔案完整貼入 Code.gs 並儲存
- *   3. (選填) 修改下方 API_TOKEN 作為簡易存取金鑰
- *   4. 點選「部署」→「新增部署作業」→ 類型選擇「網頁應用程式」
- *      - 執行身分：我 (Me)
- *      - 誰可以存取：所有人 (Anyone)
- *   5. 複製產生的「網頁應用程式網址 (.../exec)」，貼入星軌 CRM「系統」頁籤即可完成串接
+ * 更新部署方式：
+ *   若您先前已部署過舊版 Code.gs，貼上新版後請點選：
+ *   「部署」→「管理部署作業」→ 點擊編輯（鉛筆圖示）→ 版本選擇「建立新版本」→「部署」
+ *   （網址不變，前端無需重新貼上）
  */
 
 // 選填：設定一組簡易金鑰（留空字串 '' 代表不驗證金鑰；若設定，CRM 前端需填入相同金鑰）
@@ -25,6 +22,7 @@ var SHEET_NAMES = {
   CLIENTS: 'Clients',
   TWEAKS: 'Tweaks',
   SETTINGS: 'Settings',
+  ACCOUNTS: 'Accounts',
 }
 
 var HEADERS = {
@@ -38,6 +36,7 @@ var HEADERS = {
     'lastContactDate',
     'notes',
     'convertedClientId',
+    'updatedBy',
     'createdAt',
   ],
   Clients: [
@@ -59,6 +58,7 @@ var HEADERS = {
     'lastMaintainedDate',
     'testimonialStatus',
     'countsTowardQuota',
+    'updatedBy',
     'createdAt',
   ],
   Tweaks: [
@@ -70,23 +70,35 @@ var HEADERS = {
     'status',
     'billingType',
     'extraQuoteAmount',
+    'updatedBy',
   ],
   Settings: ['key', 'value', 'updatedAt'],
+  Accounts: [
+    'id',
+    'name',
+    'role',
+    'passwordHash',
+    'isDefaultPassword',
+    'active',
+    'sessionVersion',
+    'updatedAt',
+  ],
 }
 
 /**
- * 可手動在 Apps Script 編輯器執行一次，自動建立四個分頁與標題列
+ * 可手動在 Apps Script 編輯器執行一次，自動建立五個分頁與標題列
  */
 function setupSheets() {
   var ss = SpreadsheetApp.getActiveSpreadsheet()
   ensureAllSheets_(ss)
-  return 'OK: 已確認 Leads / Clients / Tweaks / Settings 四個分頁'
+  return 'OK: 已確認 Leads / Clients / Tweaks / Settings / Accounts 五個分頁'
 }
 
 /**
  * GET 入口：
- * - ?action=ping  → 測試連線
- * - ?action=load  → 讀取完整 CRM 資料（預設）
+ * - ?action=ping      → 測試連線
+ * - ?action=accounts  → 僅讀取帳號驗證資訊（供鎖定畫面同步密碼與停用狀態，不含任何業務與財務資料）
+ * - ?action=load      → 讀取完整 CRM 資料（預設）
  */
 function doGet(e) {
   try {
@@ -108,7 +120,16 @@ function doGet(e) {
           SHEET_NAMES.CLIENTS,
           SHEET_NAMES.TWEAKS,
           SHEET_NAMES.SETTINGS,
+          SHEET_NAMES.ACCOUNTS,
         ],
+        serverTime: new Date().toISOString(),
+      })
+    }
+
+    if (action === 'accounts') {
+      return jsonResponse_({
+        ok: true,
+        accounts: loadAccounts_(ss),
         serverTime: new Date().toISOString(),
       })
     }
@@ -162,6 +183,7 @@ function doPost(e) {
           leads: (body.data.leads || []).length,
           clients: (body.data.clients || []).length,
           tweaks: (body.data.tweaks || []).length,
+          accounts: (body.data.accounts || []).length,
         },
       })
     }
@@ -199,6 +221,7 @@ function ensureAllSheets_(ss) {
     SHEET_NAMES.CLIENTS,
     SHEET_NAMES.TWEAKS,
     SHEET_NAMES.SETTINGS,
+    SHEET_NAMES.ACCOUNTS,
   ]
   for (var i = 0; i < names.length; i++) {
     var name = names[i]
@@ -255,6 +278,7 @@ function parseJsonSafe_(val, fallback) {
 }
 
 function readSheetObjects_(sheet) {
+  if (!sheet) return []
   var lastRow = sheet.getLastRow()
   var lastCol = sheet.getLastColumn()
   if (lastRow <= 1 || lastCol === 0) return []
@@ -283,6 +307,26 @@ function readSheetObjects_(sheet) {
   return rows
 }
 
+function loadAccounts_(ss) {
+  var accountRows = readSheetObjects_(ss.getSheetByName(SHEET_NAMES.ACCOUNTS))
+  var accounts = []
+  for (var i = 0; i < accountRows.length; i++) {
+    var a = accountRows[i]
+    if (!a.id) continue
+    accounts.push({
+      id: String(a.id),
+      name: String(a.name || ''),
+      role: String(a.role || 'agent') === 'admin' ? 'admin' : 'agent',
+      passwordHash: String(a.passwordHash || ''),
+      isDefaultPassword: parseBool_(a.isDefaultPassword, false),
+      active: parseBool_(a.active, true),
+      sessionVersion: Number(a.sessionVersion) || 1,
+      updatedAt: String(a.updatedAt || ''),
+    })
+  }
+  return accounts
+}
+
 function loadAllData_(ss) {
   var tz = getTimeZone_(ss)
 
@@ -305,6 +349,9 @@ function loadAllData_(ss) {
     }
     if (r.convertedClientId) {
       lead.convertedClientId = String(r.convertedClientId)
+    }
+    if (r.updatedBy) {
+      lead.updatedBy = String(r.updatedBy)
     }
     leads.push(lead)
   }
@@ -338,6 +385,9 @@ function loadAllData_(ss) {
     if (c.leadId) {
       client.leadId = String(c.leadId)
     }
+    if (c.updatedBy) {
+      client.updatedBy = String(c.updatedBy)
+    }
     clients.push(client)
   }
 
@@ -362,6 +412,9 @@ function loadAllData_(ss) {
         tweak.extraQuoteAmount = amt
       }
     }
+    if (t.updatedBy) {
+      tweak.updatedBy = String(t.updatedBy)
+    }
     tweaks.push(tweak)
   }
 
@@ -379,12 +432,16 @@ function loadAllData_(ss) {
     }
   }
 
+  // 5. Accounts
+  var accounts = loadAccounts_(ss)
+
   var initialized =
     settingMap.initialized === 'true' ||
     settingMap.initialized === true ||
     leads.length > 0 ||
     clients.length > 0 ||
-    tweaks.length > 0
+    tweaks.length > 0 ||
+    accounts.length > 0
 
   var appQuotaLimit = 5
   if (settingMap.appQuotaLimit === 'unlimited' || settingMap.appQuotaLimit === 'null') {
@@ -416,7 +473,7 @@ function loadAllData_(ss) {
   return {
     initialized: initialized,
     data: {
-      version: Number(settingMap.schemaVersion) || 1,
+      version: Number(settingMap.schemaVersion) || 3,
       updatedAt: updatedAt,
       leads: leads,
       clients: clients,
@@ -425,6 +482,7 @@ function loadAllData_(ss) {
         appQuotaLimit: appQuotaLimit,
         internalApps: Array.isArray(internalApps) ? internalApps : defaultInternalApps,
       },
+      accounts: accounts,
     },
   }
 }
@@ -437,7 +495,6 @@ function replaceSheetRows_(sheet, headers, rows) {
 
   if (rows.length > 0) {
     var range = sheet.getRange(2, 1, rows.length, headers.length)
-    // 以純文字格式寫入，避免 YYYY-MM 或 YYYY-MM-DD 被試算表自動轉成不同格式
     range.setNumberFormat('@')
     range.setValues(rows)
   }
@@ -459,6 +516,7 @@ function saveAllData_(ss, data) {
       l.lastContactDate || '',
       l.notes || '',
       l.convertedClientId || '',
+      l.updatedBy || '',
       l.createdAt || '',
     ]
   })
@@ -490,6 +548,7 @@ function saveAllData_(ss, data) {
       c.lastMaintainedDate || '',
       c.testimonialStatus || 'not_due',
       c.countsTowardQuota === false ? 'FALSE' : 'TRUE',
+      c.updatedBy || '',
       c.createdAt || '',
     ]
   })
@@ -513,6 +572,7 @@ function saveAllData_(ss, data) {
       t.extraQuoteAmount !== undefined && t.extraQuoteAmount !== null
         ? String(t.extraQuoteAmount)
         : '',
+      t.updatedBy || '',
     ]
   })
   replaceSheetRows_(
@@ -529,7 +589,7 @@ function saveAllData_(ss, data) {
       : String(settings.appQuotaLimit)
   var settingsRows = [
     ['initialized', 'true', nowIso],
-    ['schemaVersion', String(data.version || 1), nowIso],
+    ['schemaVersion', String(data.version || 3), nowIso],
     ['updatedAt', nowIso, nowIso],
     ['appQuotaLimit', quotaStr, nowIso],
     ['internalApps', JSON.stringify(settings.internalApps || []), nowIso],
@@ -538,6 +598,26 @@ function saveAllData_(ss, data) {
     ss.getSheetByName(SHEET_NAMES.SETTINGS),
     HEADERS.Settings,
     settingsRows,
+  )
+
+  // 5. Accounts
+  var accounts = Array.isArray(data.accounts) ? data.accounts : []
+  var accountRows = accounts.map(function (a) {
+    return [
+      a.id || '',
+      a.name || '',
+      a.role === 'admin' ? 'admin' : 'agent',
+      a.passwordHash || '',
+      a.isDefaultPassword ? 'TRUE' : 'FALSE',
+      a.active === false ? 'FALSE' : 'TRUE',
+      String(a.sessionVersion || 1),
+      a.updatedAt || nowIso,
+    ]
+  })
+  replaceSheetRows_(
+    ss.getSheetByName(SHEET_NAMES.ACCOUNTS),
+    HEADERS.Accounts,
+    accountRows,
   )
 
   return nowIso

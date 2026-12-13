@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import {
+  AlertCircle,
   AppWindow,
   Calendar,
   Copy,
@@ -8,7 +9,6 @@ import {
   Edit3,
   ExternalLink,
   Layers,
-  LogOut,
   Settings2,
   Trash2,
   Upload,
@@ -16,6 +16,7 @@ import {
 import {
   SYSTEM_STATUS_LABEL,
   TESTIMONIAL_STATUS_LABEL,
+  type Account,
   type Client,
   type CrmData,
   type SystemStatus,
@@ -29,13 +30,23 @@ import {
 } from '../../services/storage'
 import { copyToClipboard } from '../../utils/billing'
 import { EmptyState } from '../layout/EmptyState'
+import { AccountSecurityCard } from './AccountSecurityCard'
 import { ClientSystemModal } from './ClientSystemModal'
 import { CloudSyncCard } from './CloudSyncCard'
+import { TeamAccountsCard } from './TeamAccountsCard'
 
 interface SystemTabProps {
+  currentUser: Account
   data: CrmData
   usedAppSlots: number
   cloudSync: CloudSyncState
+  onChangeOwnPassword: (
+    currentPlain: string,
+    newPlain: string,
+  ) => Promise<{ ok: boolean; message: string }>
+  onRenameAgent: (accountId: string, newName: string) => void
+  onResetAgentPassword: (accountId: string) => void
+  onToggleAgentActive: (accountId: string) => void
   onTestGasConnection: (config: GasConfig) => Promise<GasPingResult>
   onUpdateGasConfig: (
     nextConfig: GasConfig,
@@ -73,9 +84,14 @@ const TESTIMONIAL_OPTIONS: TestimonialStatus[] = [
 ]
 
 export function SystemTab({
+  currentUser,
   data,
   usedAppSlots,
   cloudSync,
+  onChangeOwnPassword,
+  onRenameAgent,
+  onResetAgentPassword,
+  onToggleAgentActive,
   onTestGasConnection,
   onUpdateGasConfig,
   onPullFromCloud,
@@ -89,6 +105,10 @@ export function SystemTab({
   onLockLogout,
   onShowToast,
 }: SystemTabProps) {
+  const isAdmin = currentUser.role === 'admin'
+  const showDefaultPwdHint =
+    currentUser.role === 'agent' && currentUser.isDefaultPassword
+
   const [editingQuota, setEditingQuota] = useState(false)
   const [customQuotaInput, setCustomQuotaInput] = useState(
     data.settings.appQuotaLimit ? String(data.settings.appQuotaLimit) : '10',
@@ -163,17 +183,51 @@ export function SystemTab({
 
   return (
     <section className="space-y-4">
+      {/* Default Password Soft Reminder for Agents */}
+      {showDefaultPwdHint && (
+        <div className="flex items-start gap-2.5 rounded-2xl border border-[#E5B85B]/55 bg-[#E5B85B]/15 p-3.5 text-xs leading-relaxed text-[#78530E]">
+          <AlertCircle
+            className="mt-0.5 h-4 w-4 shrink-0 text-[#B47B15]"
+            strokeWidth={2}
+          />
+          <span className="font-medium">
+            您目前使用預設密碼，建議立即修改為個人專屬密碼
+          </span>
+        </div>
+      )}
+
       {/* Header */}
       <div className="min-w-0">
         <h2 className="truncate text-[17px] font-bold text-[#0F172A]">
-          系統維運與額度管理
+          系統維運與帳號設定
         </h2>
         <p className="text-xs text-[#94A3B8]">
-          控管 Glide 已發布 App 額度、客戶系統入口與滿月見證追蹤
+          {isAdmin
+            ? '管理帳號安全、團隊權限、Glide App 額度與雲端同步'
+            : '管理個人密碼安全、客戶系統入口與滿月見證追蹤'}
         </p>
       </div>
 
-      {/* 1. Glide Published App Quota Management Card */}
+      {/* 1. Account Security Card (All Roles: Admin & Agent) */}
+      <AccountSecurityCard
+        currentUser={currentUser}
+        onChangeOwnPassword={onChangeOwnPassword}
+        onLockLogout={onLockLogout}
+        onShowToast={onShowToast}
+      />
+
+      {/* 2. Admin Only: Team Accounts Management */}
+      {isAdmin && (
+        <TeamAccountsCard
+          accounts={data.accounts}
+          onRenameAgent={onRenameAgent}
+          onResetAgentPassword={onResetAgentPassword}
+          onToggleAgentActive={onToggleAgentActive}
+          onShowToast={onShowToast}
+        />
+      )}
+
+      {/* 3. Glide Published App Quota Management Card */}
       <article className="rounded-2xl border border-slate-200/70 bg-white p-4 sm:p-5 shadow-[0_2px_12px_rgba(28,37,65,0.06)]">
         <div className="flex items-start justify-between gap-2.5">
           <div className="min-w-0">
@@ -187,18 +241,22 @@ export function SystemTab({
               </h3>
             </div>
             <p className="mt-0.5 text-xs text-[#94A3B8]">
-              升級方案後可隨時調整總額度上限
+              {isAdmin
+                ? '升級方案後可隨時調整總額度上限'
+                : '檢視目前總部已發布 App 額度占用狀態'}
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setEditingQuota((v) => !v)}
-            className="inline-flex min-h-[36px] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-slate-200 bg-[#F4F6FA] px-3 text-xs font-semibold text-[#1C2541] transition-all duration-150 hover:bg-slate-200/70 active:scale-[0.98]"
-          >
-            <Settings2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.9} />
-            <span>{editingQuota ? '完成' : '修改上限'}</span>
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setEditingQuota((v) => !v)}
+              className="inline-flex min-h-[36px] shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-slate-200 bg-[#F4F6FA] px-3 text-xs font-semibold text-[#1C2541] transition-all duration-150 hover:bg-slate-200/70 active:scale-[0.98]"
+            >
+              <Settings2 className="h-3.5 w-3.5 shrink-0" strokeWidth={1.9} />
+              <span>{editingQuota ? '完成' : '修改上限'}</span>
+            </button>
+          )}
         </div>
 
         {/* Usage Bar */}
@@ -225,8 +283,8 @@ export function SystemTab({
           </div>
         </div>
 
-        {/* Inline Quota Editor */}
-        {editingQuota && (
+        {/* Inline Quota Editor (Admin Only) */}
+        {isAdmin && editingQuota && (
           <div className="mt-3.5 rounded-xl border border-slate-200/80 bg-[#F8FAFC] p-3 space-y-2.5">
             <p className="text-xs font-semibold text-[#334155]">
               快速切換方案總額度
@@ -306,17 +364,29 @@ export function SystemTab({
                   {app.description}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => onToggleInternalApp(app.id)}
-                className={`whitespace-nowrap shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold transition-all active:scale-[0.97] ${
-                  app.active
-                    ? 'bg-[#1C2541]/10 text-[#1C2541]'
-                    : 'bg-slate-200/70 text-slate-500'
-                }`}
-              >
-                {app.active ? '內部占用中' : '未占用'}
-              </button>
+              {isAdmin ? (
+                <button
+                  type="button"
+                  onClick={() => onToggleInternalApp(app.id)}
+                  className={`whitespace-nowrap shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold transition-all active:scale-[0.97] ${
+                    app.active
+                      ? 'bg-[#1C2541]/10 text-[#1C2541]'
+                      : 'bg-slate-200/70 text-slate-500'
+                  }`}
+                >
+                  {app.active ? '內部占用中' : '未占用'}
+                </button>
+              ) : (
+                <span
+                  className={`whitespace-nowrap shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                    app.active
+                      ? 'bg-[#1C2541]/10 text-[#1C2541]'
+                      : 'bg-slate-200/70 text-slate-500'
+                  }`}
+                >
+                  {app.active ? '內部占用中' : '未占用'}
+                </span>
+              )}
             </div>
           ))}
 
@@ -341,7 +411,7 @@ export function SystemTab({
         </div>
       </article>
 
-      {/* 2. Client Systems List */}
+      {/* 4. Client Systems List */}
       <div className="space-y-3">
         <h3 className="px-0.5 text-sm font-bold text-[#0F172A]">
           正式客戶系統入口（{data.clients.length}）
@@ -465,87 +535,90 @@ export function SystemTab({
         )}
       </div>
 
-      {/* 3. Google Sheets Cloud Sync Settings */}
-      <CloudSyncCard
-        cloudSync={cloudSync}
-        onTestConnection={onTestGasConnection}
-        onUpdateGasConfig={onUpdateGasConfig}
-        onPullFromCloud={onPullFromCloud}
-        onPushToCloud={onPushToCloud}
-        onShowToast={onShowToast}
-      />
-
-      {/* 4. Data Backup & Settings Card */}
-      <article className="rounded-2xl border border-slate-200/70 bg-white p-4 sm:p-5 shadow-[0_2px_12px_rgba(28,37,65,0.06)]">
-        <div className="min-w-0">
-          <h3 className="text-[15px] font-bold text-[#0F172A]">
-            資料備份與設定
-          </h3>
-          <p className="mt-0.5 text-xs leading-relaxed text-[#94A3B8]">
-            目前資料儲存於本機 LocalStorage，支援隨時匯出 JSON 跨裝置轉移或還原。
-          </p>
-        </div>
-
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".json,application/json"
-          onChange={handleImportFileChange}
-          className="hidden"
+      {/* 5. Admin Only: Google Sheets Cloud Sync Settings */}
+      {isAdmin && (
+        <CloudSyncCard
+          cloudSync={cloudSync}
+          onTestConnection={onTestGasConnection}
+          onUpdateGasConfig={onUpdateGasConfig}
+          onPullFromCloud={onPullFromCloud}
+          onPushToCloud={onPushToCloud}
+          onShowToast={onShowToast}
         />
+      )}
 
-        <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-          <button
-            type="button"
-            onClick={() => {
-              downloadBackupFile(data)
-              onShowToast('已匯出 JSON 備份檔案', 'success')
-            }}
-            className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-[#1C2541] px-4 text-sm font-semibold text-white transition-all duration-150 hover:bg-[#26355D] active:scale-[0.98]"
-          >
-            <Download className="h-4 w-4 shrink-0 text-[#E5B85B]" strokeWidth={2} />
-            <span>匯出 JSON 備份</span>
-          </button>
+      {/* 6. Admin Only: Data Backup & Settings Card */}
+      {isAdmin && (
+        <article className="rounded-2xl border border-slate-200/70 bg-white p-4 sm:p-5 shadow-[0_2px_12px_rgba(28,37,65,0.06)]">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h3 className="text-[15px] font-bold text-[#0F172A]">
+                資料備份與還原
+              </h3>
+              <p className="mt-0.5 text-xs leading-relaxed text-[#94A3B8]">
+                匯出或還原完整 JSON 備份，或清空本機客戶清單。
+              </p>
+            </div>
+            <span className="whitespace-nowrap shrink-0 rounded-full border border-[#E5B85B]/55 bg-[#E5B85B]/15 px-2.5 py-1 text-[10px] font-semibold text-[#78530E]">
+              僅主理人可見
+            </span>
+          </div>
 
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-slate-200 bg-[#F4F6FA] px-4 text-sm font-semibold text-[#1C2541] transition-all duration-150 hover:bg-slate-200/70 active:scale-[0.98]"
-          >
-            <Upload className="h-4 w-4 shrink-0" strokeWidth={2} />
-            <span>匯入 JSON 還原</span>
-          </button>
-        </div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleImportFileChange}
+            className="hidden"
+          />
 
-        <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-          <button
-            type="button"
-            onClick={() => {
-              if (
-                window.confirm(
-                  '確定要清空所有潛客、客戶與微調資料嗎？建議先匯出 JSON 備份（內部 App 額度設定將保留）。',
-                )
-              ) {
-                onClearAll()
-                onShowToast('已清空所有客戶資料，內部系統額度已保留')
-              }
-            }}
-            className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-rose-200 bg-rose-50 px-4 text-sm font-semibold text-rose-700 transition-all duration-150 hover:bg-rose-100/70 active:scale-[0.98]"
-          >
-            <Trash2 className="h-4 w-4 shrink-0" strokeWidth={1.9} />
-            <span>清空所有資料</span>
-          </button>
+          <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => {
+                downloadBackupFile(data)
+                onShowToast('已匯出 JSON 備份檔案', 'success')
+              }}
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-[#1C2541] px-4 text-sm font-semibold text-white transition-all duration-150 hover:bg-[#26355D] active:scale-[0.98]"
+            >
+              <Download
+                className="h-4 w-4 shrink-0 text-[#E5B85B]"
+                strokeWidth={2}
+              />
+              <span>匯出 JSON 備份</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={onLockLogout}
-            className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-[#1C2541]/20 bg-[#F4F6FA] px-4 text-sm font-semibold text-[#1C2541] transition-all duration-150 hover:bg-slate-200/70 active:scale-[0.98]"
-          >
-            <LogOut className="h-4 w-4 shrink-0" strokeWidth={2} />
-            <span>手動登出並鎖定</span>
-          </button>
-        </div>
-      </article>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex min-h-[44px] items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-slate-200 bg-[#F4F6FA] px-4 text-sm font-semibold text-[#1C2541] transition-all duration-150 hover:bg-slate-200/70 active:scale-[0.98]"
+            >
+              <Upload className="h-4 w-4 shrink-0" strokeWidth={2} />
+              <span>匯入 JSON 還原</span>
+            </button>
+          </div>
+
+          <div className="mt-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (
+                  window.confirm(
+                    '確定要清空所有潛客、客戶與微調資料嗎？建議先匯出 JSON 備份（內部 App 額度與團隊帳號設定將保留）。',
+                  )
+                ) {
+                  onClearAll()
+                  onShowToast('已清空所有客戶資料，帳號與內部系統已保留')
+                }
+              }}
+              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 whitespace-nowrap rounded-xl border border-rose-200 bg-rose-50 px-4 text-sm font-semibold text-rose-700 transition-all duration-150 hover:bg-rose-100/70 active:scale-[0.98]"
+            >
+              <Trash2 className="h-4 w-4 shrink-0" strokeWidth={1.9} />
+              <span>清空所有資料</span>
+            </button>
+          </div>
+        </article>
+      )}
 
       <ClientSystemModal
         open={Boolean(editingClient)}

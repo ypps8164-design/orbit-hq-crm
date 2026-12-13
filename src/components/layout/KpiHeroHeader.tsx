@@ -8,10 +8,12 @@ import {
   Orbit,
   RefreshCw,
 } from 'lucide-react'
+import type { Account } from '../../types/crm'
 import type { CloudSyncState, KpiSummary } from '../../hooks/useCrmStore'
 import { formatCurrency, formatMonthDisplay } from '../../utils/billing'
 
 interface KpiHeroHeaderProps {
+  currentUser: Account
   kpi: KpiSummary
   currentMonth: string
   collapsed: boolean
@@ -23,6 +25,7 @@ interface KpiHeroHeaderProps {
 }
 
 export function KpiHeroHeader({
+  currentUser,
   kpi,
   currentMonth,
   collapsed,
@@ -32,6 +35,7 @@ export function KpiHeroHeader({
   onRetrySync,
   onLockLogout,
 }: KpiHeroHeaderProps) {
+  const isAdmin = currentUser.role === 'admin'
   const isQuotaFull =
     kpi.quotaLimit !== null && kpi.usedAppSlots >= kpi.quotaLimit
   const quotaText =
@@ -67,47 +71,74 @@ export function KpiHeroHeader({
                 <h1 className="truncate text-[16px] font-bold tracking-wide text-white">
                   星軌 ORBIT
                 </h1>
-                <span className="whitespace-nowrap shrink-0 rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-medium text-slate-200">
-                  HQ CRM
+                <span className="whitespace-nowrap shrink-0 rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-medium text-[#FCD37D]">
+                  {currentUser.name}
                 </span>
               </div>
               <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-300/85">
                 <span className="whitespace-nowrap shrink-0 tabular-nums">
                   {formatMonthDisplay(currentMonth)}
                 </span>
-                <button
-                  type="button"
-                  onClick={onOpenCloudSettings}
-                  className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
-                    cloudSync.status === 'synced'
-                      ? 'bg-emerald-400/15 text-emerald-200'
-                      : cloudSync.status === 'error'
-                        ? 'bg-rose-400/20 text-rose-200'
+                {isAdmin ? (
+                  <button
+                    type="button"
+                    onClick={onOpenCloudSettings}
+                    className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                      cloudSync.status === 'synced'
+                        ? 'bg-emerald-400/15 text-emerald-200'
+                        : cloudSync.status === 'error'
+                          ? 'bg-rose-400/20 text-rose-200'
+                          : isBusy
+                            ? 'bg-[#E5B85B]/20 text-[#FCD37D]'
+                            : 'bg-white/10 text-slate-200 hover:bg-white/15'
+                    }`}
+                  >
+                    {isBusy ? (
+                      <RefreshCw
+                        className="h-2.5 w-2.5 shrink-0 animate-spin"
+                        strokeWidth={2.2}
+                      />
+                    ) : cloudSync.status === 'synced' ? (
+                      <Cloud className="h-2.5 w-2.5 shrink-0" strokeWidth={2.2} />
+                    ) : cloudSync.status === 'error' ? (
+                      <AlertCircle
+                        className="h-2.5 w-2.5 shrink-0"
+                        strokeWidth={2.2}
+                      />
+                    ) : (
+                      <CloudOff
+                        className="h-2.5 w-2.5 shrink-0"
+                        strokeWidth={2.2}
+                      />
+                    )}
+                    <span>{syncBadgeLabel}</span>
+                  </button>
+                ) : (
+                  <span
+                    className={`inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                      cloudSync.status === 'synced'
+                        ? 'bg-emerald-400/15 text-emerald-200'
                         : isBusy
                           ? 'bg-[#E5B85B]/20 text-[#FCD37D]'
-                          : 'bg-white/10 text-slate-200 hover:bg-white/15'
-                  }`}
-                >
-                  {isBusy ? (
-                    <RefreshCw
-                      className="h-2.5 w-2.5 shrink-0 animate-spin"
-                      strokeWidth={2.2}
-                    />
-                  ) : cloudSync.status === 'synced' ? (
-                    <Cloud className="h-2.5 w-2.5 shrink-0" strokeWidth={2.2} />
-                  ) : cloudSync.status === 'error' ? (
-                    <AlertCircle
-                      className="h-2.5 w-2.5 shrink-0"
-                      strokeWidth={2.2}
-                    />
-                  ) : (
-                    <CloudOff
-                      className="h-2.5 w-2.5 shrink-0"
-                      strokeWidth={2.2}
-                    />
-                  )}
-                  <span>{syncBadgeLabel}</span>
-                </button>
+                          : 'bg-white/10 text-slate-200'
+                    }`}
+                  >
+                    {isBusy ? (
+                      <RefreshCw
+                        className="h-2.5 w-2.5 shrink-0 animate-spin"
+                        strokeWidth={2.2}
+                      />
+                    ) : cloudSync.status === 'synced' ? (
+                      <Cloud className="h-2.5 w-2.5 shrink-0" strokeWidth={2.2} />
+                    ) : (
+                      <CloudOff
+                        className="h-2.5 w-2.5 shrink-0"
+                        strokeWidth={2.2}
+                      />
+                    )}
+                    <span>{syncBadgeLabel}</span>
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -153,84 +184,126 @@ export function KpiHeroHeader({
           </div>
         )}
 
-        {/* 2x2 Compact KPI Grid */}
-        {!collapsed && (
-          <div className="mt-4 grid grid-cols-2 gap-2.5">
-            {/* 1. MRR */}
-            <div className="rounded-xl bg-white/[0.07] p-3 ring-1 ring-white/10 backdrop-blur-xs">
-              <p className="text-[11px] font-medium text-slate-300 whitespace-nowrap">
-                本月預估月費收入
-              </p>
-              <p className="mt-1.5 text-[18px] sm:text-[20px] font-semibold tracking-tight tabular-nums text-[#E5B85B]">
-                {formatCurrency(kpi.mrr)}
-              </p>
-              <p className="mt-0.5 text-[11px] text-slate-400 whitespace-nowrap">
-                MRR 啟用中總計
-              </p>
-            </div>
-
-            {/* 2. Pending Billing */}
-            <div className="rounded-xl bg-white/[0.07] p-3 ring-1 ring-white/10 backdrop-blur-xs">
-              <p className="text-[11px] font-medium text-slate-300 whitespace-nowrap">
-                本月待對帳家數
-              </p>
-              <div className="mt-1.5 flex items-baseline gap-1">
-                <span
-                  className={`text-[18px] sm:text-[20px] font-semibold tracking-tight tabular-nums ${
-                    kpi.pendingPaymentsCount > 0
-                      ? 'text-[#FCD37D]'
-                      : 'text-emerald-300'
-                  }`}
-                >
-                  {kpi.pendingPaymentsCount}
-                </span>
-                <span className="text-xs font-medium text-slate-300 whitespace-nowrap">
-                  家
-                </span>
+        {/* Role-Isolated KPI Grid */}
+        {!collapsed &&
+          (isAdmin ? (
+            /* Admin: Full 2x2 Financial + Operational KPIs */
+            <div className="mt-4 grid grid-cols-2 gap-2.5">
+              {/* 1. MRR */}
+              <div className="rounded-xl bg-white/[0.07] p-3 ring-1 ring-white/10 backdrop-blur-xs">
+                <p className="text-[11px] font-medium text-slate-300 whitespace-nowrap">
+                  本月預估月費收入
+                </p>
+                <p className="mt-1.5 text-[18px] sm:text-[20px] font-semibold tracking-tight tabular-nums text-[#E5B85B]">
+                  {formatCurrency(kpi.mrr)}
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-400 whitespace-nowrap">
+                  MRR 啟用中總計
+                </p>
               </div>
-              <p className="mt-0.5 text-[11px] text-slate-400 whitespace-nowrap">
-                {kpi.pendingPaymentsCount > 0 ? '尚未標記已收款' : '本月已全數對帳'}
-              </p>
-            </div>
 
-            {/* 3. Active Leads */}
-            <div className="rounded-xl bg-white/[0.07] p-3 ring-1 ring-white/10 backdrop-blur-xs">
-              <p className="text-[11px] font-medium text-slate-300 whitespace-nowrap">
-                進行中潛在客戶
-              </p>
-              <div className="mt-1.5 flex items-baseline gap-1">
-                <span className="text-[18px] sm:text-[20px] font-semibold tracking-tight tabular-nums text-white">
-                  {kpi.activeLeadsCount}
-                </span>
-                <span className="text-xs font-medium text-slate-300 whitespace-nowrap">
-                  筆
-                </span>
+              {/* 2. Pending Billing */}
+              <div className="rounded-xl bg-white/[0.07] p-3 ring-1 ring-white/10 backdrop-blur-xs">
+                <p className="text-[11px] font-medium text-slate-300 whitespace-nowrap">
+                  本月待對帳家數
+                </p>
+                <div className="mt-1.5 flex items-baseline gap-1">
+                  <span
+                    className={`text-[18px] sm:text-[20px] font-semibold tracking-tight tabular-nums ${
+                      kpi.pendingPaymentsCount > 0
+                        ? 'text-[#FCD37D]'
+                        : 'text-emerald-300'
+                    }`}
+                  >
+                    {kpi.pendingPaymentsCount}
+                  </span>
+                  <span className="text-xs font-medium text-slate-300 whitespace-nowrap">
+                    家
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-400 whitespace-nowrap">
+                  {kpi.pendingPaymentsCount > 0
+                    ? '尚未標記已收款'
+                    : '本月已全數對帳'}
+                </p>
               </div>
-              <p className="mt-0.5 text-[11px] text-slate-400 whitespace-nowrap">
-                體驗／健檢／報價中
-              </p>
-            </div>
 
-            {/* 4. Published App Quota */}
-            <div className="rounded-xl bg-white/[0.07] p-3 ring-1 ring-white/10 backdrop-blur-xs">
-              <p className="text-[11px] font-medium text-slate-300 whitespace-nowrap">
-                已發布 App 額度
-              </p>
-              <div className="mt-1.5 flex items-center justify-between gap-1">
-                <span
-                  className={`text-[18px] sm:text-[20px] font-semibold tracking-tight tabular-nums whitespace-nowrap ${
-                    isQuotaFull ? 'text-amber-300' : 'text-white'
-                  }`}
-                >
-                  {quotaText}
-                </span>
+              {/* 3. Active Leads */}
+              <div className="rounded-xl bg-white/[0.07] p-3 ring-1 ring-white/10 backdrop-blur-xs">
+                <p className="text-[11px] font-medium text-slate-300 whitespace-nowrap">
+                  進行中潛在客戶
+                </p>
+                <div className="mt-1.5 flex items-baseline gap-1">
+                  <span className="text-[18px] sm:text-[20px] font-semibold tracking-tight tabular-nums text-white">
+                    {kpi.activeLeadsCount}
+                  </span>
+                  <span className="text-xs font-medium text-slate-300 whitespace-nowrap">
+                    筆
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-400 whitespace-nowrap">
+                  體驗／健檢／報價中
+                </p>
               </div>
-              <p className="mt-0.5 text-[11px] text-slate-400 whitespace-nowrap">
-                {isQuotaFull ? '已達方案上限' : '含內部與正式客戶'}
-              </p>
+
+              {/* 4. Published App Quota */}
+              <div className="rounded-xl bg-white/[0.07] p-3 ring-1 ring-white/10 backdrop-blur-xs">
+                <p className="text-[11px] font-medium text-slate-300 whitespace-nowrap">
+                  已發布 App 額度
+                </p>
+                <div className="mt-1.5 flex items-center justify-between gap-1">
+                  <span
+                    className={`text-[18px] sm:text-[20px] font-semibold tracking-tight tabular-nums whitespace-nowrap ${
+                      isQuotaFull ? 'text-amber-300' : 'text-white'
+                    }`}
+                  >
+                    {quotaText}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-400 whitespace-nowrap">
+                  {isQuotaFull ? '已達方案上限' : '含內部與正式客戶'}
+                </p>
+              </div>
             </div>
-          </div>
-        )}
+          ) : (
+            /* Agent: Strictly Financial-Free 2-Column Operational KPIs */
+            <div className="mt-4 grid grid-cols-2 gap-2.5">
+              <div className="rounded-xl bg-white/[0.07] p-3 ring-1 ring-white/10 backdrop-blur-xs">
+                <p className="text-[11px] font-medium text-slate-300 whitespace-nowrap">
+                  進行中潛在客戶
+                </p>
+                <div className="mt-1.5 flex items-baseline gap-1">
+                  <span className="text-[18px] sm:text-[20px] font-semibold tracking-tight tabular-nums text-[#E5B85B]">
+                    {kpi.activeLeadsCount}
+                  </span>
+                  <span className="text-xs font-medium text-slate-300 whitespace-nowrap">
+                    筆
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-400 whitespace-nowrap">
+                  體驗／健檢／報價中
+                </p>
+              </div>
+
+              <div className="rounded-xl bg-white/[0.07] p-3 ring-1 ring-white/10 backdrop-blur-xs">
+                <p className="text-[11px] font-medium text-slate-300 whitespace-nowrap">
+                  導入中／本月微調
+                </p>
+                <div className="mt-1.5 flex items-baseline gap-1.5">
+                  <span className="text-[18px] sm:text-[20px] font-semibold tracking-tight tabular-nums text-white">
+                    {kpi.onboardingClientsCount}
+                  </span>
+                  <span className="text-xs text-white/40">/</span>
+                  <span className="text-[18px] sm:text-[20px] font-semibold tracking-tight tabular-nums text-white">
+                    {kpi.currentMonthTweaksCount}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-400 whitespace-nowrap">
+                  導入場館・本月微調數
+                </p>
+              </div>
+            </div>
+          ))}
       </div>
     </header>
   )

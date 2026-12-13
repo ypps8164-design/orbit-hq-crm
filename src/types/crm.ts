@@ -1,5 +1,18 @@
 export type NavTab = 'funnel' | 'onboarding' | 'billing' | 'tweaks' | 'system'
 
+export type UserRole = 'admin' | 'agent'
+
+export interface Account {
+  id: string
+  name: string
+  role: UserRole
+  passwordHash: string
+  isDefaultPassword: boolean
+  active: boolean
+  sessionVersion: number
+  updatedAt: string
+}
+
 export type BusinessType = '跆拳道道館' | '兒童運動場館' | '一對一工作室'
 
 export type LeadSource = 'Threads' | 'IG' | 'FB' | 'LINE' | '轉介'
@@ -47,6 +60,7 @@ export interface Lead {
   lastContactDate: string
   notes: string
   convertedClientId?: string
+  updatedBy?: string
   createdAt: string
 }
 
@@ -69,6 +83,7 @@ export interface Client {
   lastMaintainedDate: string
   testimonialStatus: TestimonialStatus
   countsTowardQuota: boolean
+  updatedBy?: string
   createdAt: string
 }
 
@@ -81,6 +96,7 @@ export interface TweakRecord {
   status: TweakStatus
   billingType: TweakBillingType
   extraQuoteAmount?: number
+  updatedBy?: string
 }
 
 export interface InternalAppSlot {
@@ -102,6 +118,7 @@ export interface CrmData {
   clients: Client[]
   tweaks: TweakRecord[]
   settings: SystemSettings
+  accounts: Account[]
 }
 
 export interface OnboardingStepDefinition {

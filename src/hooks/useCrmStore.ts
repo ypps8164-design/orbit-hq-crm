@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   createEmptyOnboardingSteps,
   ONBOARDING_STEPS,
+  type Account,
   type Client,
   type CrmData,
   type Lead,
@@ -19,6 +20,15 @@ import {
   type GasConfig,
   type GasPingResult,
 } from '../services/storage'
+import {
+  clearSession,
+  DEFAULT_AGENT_PASSCODE,
+  hashPassword,
+  loadSavedSession,
+  resolveActiveAccount,
+  saveSession,
+  verifyAccountLogin,
+} from '../services/authLock'
 import {
   getClientPaymentStatus,
   getCurrentMonthKey,
@@ -44,12 +54,26 @@ export interface KpiSummary {
   mrr: number
   pendingPaymentsCount: number
   activeLeadsCount: number
+  onboardingClientsCount: number
+  currentMonthTweaksCount: number
   usedAppSlots: number
   quotaLimit: number | null
   founderClientsCount: number
 }
 
-export function useCrmStore() {
+interface UseCrmStoreOptions {
+  currentUser: Account
+  onAccountUpdated: (account: Account) => void
+  onAccountsChanged: (accounts: Account[]) => void
+  onForceLogout: (reason: string) => void
+}
+
+export function useCrmStore({
+  currentUser,
+  onAccountUpdated,
+  onAccountsChanged,
+  onForceLogout,
+}: UseCrmStoreOptions) {
   const [data, setData] = useState<CrmData>(() => storageService.load())
   const [gasConfig, setGasConfig] = useState<GasConfig>(() => loadGasConfig())
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(() =>
@@ -61,16 +85,19 @@ export function useCrmStore() {
   const currentMonth = useMemo(() => getCurrentMonthKey(), [])
   const latestDataRef = useRef<CrmData>(data)
   const latestConfigRef = useRef<GasConfig>(gasConfig)
+  const latestUserRef = useRef<Account>(currentUser)
   const skipNextRemoteSaveRef = useRef<boolean>(true)
   const debounceTimerRef = useRef<number | null>(null)
 
   latestDataRef.current = data
   latestConfigRef.current = gasConfig
+  latestUserRef.current = currentUser
 
   // Always cache immediately to LocalStorage for instant 0ms mobile UX & offline fallback
   useEffect(() => {
     storageService.save(data)
-  }, [data])
+    onAccountsChanged(data.accounts)
+  }, [data, onAccountsChanged])
 
   // Debounced auto-save to Google Apps Script when cloud mode is enabled
   useEffect(() => {
@@ -100,7 +127,9 @@ export function useCrmStore() {
       } catch (err) {
         setSyncStatus('error')
         setSyncError(
-          err instanceof Error ? err.message : '雲端自動儲存失敗，資料已保留於本機',
+          err instanceof Error
+            ? err.message
+            : '雲端自動儲存失敗，資料已保留於本機',
         )
       }
     }, 750)
@@ -142,6 +171,23 @@ export function useCrmStore() {
           setSyncStatus('synced')
           setLastSyncedAt(res.serverTime)
           setSyncError(null)
+
+          // Re-verify active session against latest cloud accounts (enforces admin disable / password reset)
+          const savedSession = loadSavedSession()
+          const resolved = resolveActiveAccount(savedSession, res.data.accounts)
+          if (!resolved.account) {
+            clearSession()
+            onForceLogout(
+              resolved.reason || '帳號權限已更新，請重新登入',
+            )
+            return {
+              ok: false,
+              initialized: true,
+              message: resolved.reason || '帳號權限已更新',
+            }
+          }
+          onAccountUpdated(resolved.account)
+
           return {
             ok: true,
             initialized: true,
@@ -157,7 +203,7 @@ export function useCrmStore() {
           ok: true,
           initialized: false,
           message:
-            '已連線至空白 Google Sheets，本機資料已保留，請點「上傳本機至雲端」寫入初始資料',
+            '已連線至空白 Google Sheets，本機資料已保留，請點「上傳至雲端」寫入初始資料',
         }
       } catch (err) {
         const msg =
@@ -167,13 +213,14 @@ export function useCrmStore() {
         return { ok: false, initialized: false, message: msg }
       }
     },
-    [],
+    [onAccountUpdated, onForceLogout],
   )
 
   // Push current local data immediately to Google Sheets
   const pushToCloud = useCallback(
     async (
       overrideConfig?: GasConfig,
+      overrideData?: CrmData,
     ): Promise<{ ok: boolean; message: string }> => {
       const cfg = overrideConfig ?? latestConfigRef.current
       if (!cfg.webAppUrl) {
@@ -188,7 +235,8 @@ export function useCrmStore() {
       setSyncError(null)
 
       try {
-        const res = await gasStorageService.saveRemote(cfg, latestDataRef.current)
+        const payload = overrideData ?? latestDataRef.current
+        const res = await gasStorageService.saveRemote(cfg, payload)
         setSyncStatus('synced')
         setLastSyncedAt(res.updatedAt)
         setSyncError(null)
@@ -255,7 +303,8 @@ export function useCrmStore() {
     )
 
     const mrr = activeClients.reduce(
-      (sum, client) => sum + getMonthlyFee(client.plan, client.currentMonthNumber),
+      (sum, client) =>
+        sum + getMonthlyFee(client.plan, client.currentMonthNumber),
       0,
     )
 
@@ -265,6 +314,14 @@ export function useCrmStore() {
 
     const activeLeadsCount = data.leads.filter(
       (lead) => lead.stage !== 'signed' && lead.stage !== 'lost',
+    ).length
+
+    const onboardingClientsCount = activeClients.filter(
+      (client) => !client.onboarding.launchedAt,
+    ).length
+
+    const currentMonthTweaksCount = data.tweaks.filter(
+      (tweak) => tweak.month === currentMonth,
     ).length
 
     const activeInternalCount = data.settings.internalApps.filter(
@@ -282,17 +339,135 @@ export function useCrmStore() {
       mrr,
       pendingPaymentsCount,
       activeLeadsCount,
+      onboardingClientsCount,
+      currentMonthTweaksCount,
       usedAppSlots: activeInternalCount + activeClientAppsCount,
       quotaLimit: data.settings.appQuotaLimit,
       founderClientsCount,
     }
   }, [data, currentMonth])
 
+  // --- Accounts & Password Management ---
+  const changeOwnPassword = useCallback(
+    async (
+      currentPlain: string,
+      newPlain: string,
+    ): Promise<{ ok: boolean; message: string }> => {
+      const target = latestDataRef.current.accounts.find(
+        (a) => a.id === latestUserRef.current.id,
+      )
+      if (!target) {
+        return { ok: false, message: '找不到目前登入的帳號' }
+      }
+      const check = verifyAccountLogin(target, currentPlain)
+      if (!check.ok) {
+        return { ok: false, message: '目前密碼不正確，請重新輸入' }
+      }
+      const trimmedNew = newPlain.trim()
+      if (trimmedNew.length < 4) {
+        return { ok: false, message: '新密碼長度至少需 4 碼' }
+      }
+
+      const nowIso = new Date().toISOString()
+      const updatedAccount: Account = {
+        ...target,
+        passwordHash: hashPassword(target.id, trimmedNew),
+        isDefaultPassword: false,
+        sessionVersion: target.sessionVersion + 1,
+        updatedAt: nowIso,
+      }
+
+      const nextData: CrmData = {
+        ...latestDataRef.current,
+        updatedAt: nowIso,
+        accounts: latestDataRef.current.accounts.map((a) =>
+          a.id === updatedAccount.id ? updatedAccount : a,
+        ),
+      }
+
+      skipNextRemoteSaveRef.current = true
+      setData(nextData)
+      storageService.save(nextData)
+      saveSession(updatedAccount)
+      onAccountUpdated(updatedAccount)
+
+      if (latestConfigRef.current.enabled && latestConfigRef.current.webAppUrl) {
+        const pushRes = await pushToCloud(latestConfigRef.current, nextData)
+        if (!pushRes.ok) {
+          return {
+            ok: true,
+            message: '密碼已更新於本機，但雲端同步失敗，請稍後重試同步',
+          }
+        }
+        return { ok: true, message: '密碼已更新並同步至雲端' }
+      }
+
+      return { ok: true, message: '密碼已更新生效' }
+    },
+    [onAccountUpdated, pushToCloud],
+  )
+
+  const renameAgentAccount = useCallback(
+    (accountId: string, newName: string) => {
+      if (latestUserRef.current.role !== 'admin') return
+      const trimmed = newName.trim()
+      if (!trimmed) return
+      const nowIso = new Date().toISOString()
+      setData((prev) => ({
+        ...prev,
+        accounts: prev.accounts.map((a) =>
+          a.id === accountId && a.role === 'agent'
+            ? { ...a, name: trimmed, updatedAt: nowIso }
+            : a,
+        ),
+      }))
+    },
+    [],
+  )
+
+  const resetAgentPassword = useCallback((accountId: string) => {
+    if (latestUserRef.current.role !== 'admin') return
+    const nowIso = new Date().toISOString()
+    setData((prev) => ({
+      ...prev,
+      accounts: prev.accounts.map((a) =>
+        a.id === accountId && a.role === 'agent'
+          ? {
+              ...a,
+              passwordHash: hashPassword(a.id, DEFAULT_AGENT_PASSCODE),
+              isDefaultPassword: true,
+              sessionVersion: a.sessionVersion + 1,
+              updatedAt: nowIso,
+            }
+          : a,
+      ),
+    }))
+  }, [])
+
+  const toggleAgentActive = useCallback((accountId: string) => {
+    if (latestUserRef.current.role !== 'admin') return
+    const nowIso = new Date().toISOString()
+    setData((prev) => ({
+      ...prev,
+      accounts: prev.accounts.map((a) =>
+        a.id === accountId && a.role === 'agent'
+          ? {
+              ...a,
+              active: !a.active,
+              sessionVersion: a.sessionVersion + 1,
+              updatedAt: nowIso,
+            }
+          : a,
+      ),
+    }))
+  }, [])
+
   // --- Leads (漏斗) ---
   const addLead = useCallback((input: Omit<Lead, 'id' | 'createdAt'>) => {
     const newLead: Lead = {
       ...input,
       id: makeId('lead'),
+      updatedBy: latestUserRef.current.name,
       createdAt: getTodayDateString(),
     }
     setData((prev) => ({
@@ -303,10 +478,11 @@ export function useCrmStore() {
   }, [])
 
   const updateLead = useCallback((id: string, patch: Partial<Lead>) => {
+    const operator = latestUserRef.current.name
     setData((prev) => ({
       ...prev,
       leads: prev.leads.map((lead) =>
-        lead.id === id ? { ...lead, ...patch } : lead,
+        lead.id === id ? { ...lead, ...patch, updatedBy: operator } : lead,
       ),
     }))
   }, [])
@@ -321,6 +497,7 @@ export function useCrmStore() {
   const convertLeadToClient = useCallback(
     (leadId: string, plan: PlanType) => {
       const today = getTodayDateString()
+      const operator = latestUserRef.current.name
       const clientId = makeId('client')
       setData((prev) => {
         const lead = prev.leads.find((l) => l.id === leadId)
@@ -330,7 +507,12 @@ export function useCrmStore() {
             ...prev,
             leads: prev.leads.map((l) =>
               l.id === leadId
-                ? { ...l, stage: 'signed', lastContactDate: today }
+                ? {
+                    ...l,
+                    stage: 'signed',
+                    lastContactDate: today,
+                    updatedBy: operator,
+                  }
                 : l,
             ),
           }
@@ -358,6 +540,7 @@ export function useCrmStore() {
           lastMaintainedDate: today,
           testimonialStatus: 'not_due',
           countsTowardQuota: true,
+          updatedBy: operator,
           createdAt: today,
         }
 
@@ -370,6 +553,7 @@ export function useCrmStore() {
                   stage: 'signed',
                   lastContactDate: today,
                   convertedClientId: clientId,
+                  updatedBy: operator,
                 }
               : l,
           ),
@@ -388,6 +572,7 @@ export function useCrmStore() {
       patch: { done?: boolean; value?: string },
     ) => {
       const today = getTodayDateString()
+      const operator = latestUserRef.current.name
       setData((prev) => ({
         ...prev,
         clients: prev.clients.map((client) => {
@@ -405,6 +590,7 @@ export function useCrmStore() {
             ...client,
             appUrl: nextAppUrl,
             lastMaintainedDate: today,
+            updatedBy: operator,
             onboarding: {
               ...client.onboarding,
               steps: {
@@ -421,6 +607,7 @@ export function useCrmStore() {
 
   const markClientLaunched = useCallback((clientId: string) => {
     const today = getTodayDateString()
+    const operator = latestUserRef.current.name
     setData((prev) => ({
       ...prev,
       clients: prev.clients.map((client) => {
@@ -433,6 +620,7 @@ export function useCrmStore() {
           ...client,
           systemStatus: 'active',
           lastMaintainedDate: today,
+          updatedBy: operator,
           onboarding: {
             ...client.onboarding,
             launchedAt: client.onboarding.launchedAt ?? today,
@@ -445,6 +633,8 @@ export function useCrmStore() {
   // --- Billing & Client General (帳務 & 系統) ---
   const toggleMonthlyPayment = useCallback(
     (clientId: string, monthKey: string = currentMonth) => {
+      if (latestUserRef.current.role !== 'admin') return
+      const operator = latestUserRef.current.name
       setData((prev) => ({
         ...prev,
         clients: prev.clients.map((client) => {
@@ -453,6 +643,7 @@ export function useCrmStore() {
           const nextStatus = current === 'paid' ? 'unpaid' : 'paid'
           return {
             ...client,
+            updatedBy: operator,
             monthlyPayments: {
               ...client.monthlyPayments,
               [monthKey]: nextStatus,
@@ -465,22 +656,29 @@ export function useCrmStore() {
   )
 
   const toggleSetupFeePaid = useCallback((clientId: string) => {
+    if (latestUserRef.current.role !== 'admin') return
+    const operator = latestUserRef.current.name
     setData((prev) => ({
       ...prev,
       clients: prev.clients.map((client) =>
         client.id === clientId
-          ? { ...client, setupFeePaid: !client.setupFeePaid }
+          ? {
+              ...client,
+              setupFeePaid: !client.setupFeePaid,
+              updatedBy: operator,
+            }
           : client,
       ),
     }))
   }, [])
 
   const updateClient = useCallback((clientId: string, patch: Partial<Client>) => {
+    const operator = latestUserRef.current.name
     setData((prev) => ({
       ...prev,
       clients: prev.clients.map((client) => {
         if (client.id !== clientId) return client
-        const updated: Client = { ...client, ...patch }
+        const updated: Client = { ...client, ...patch, updatedBy: operator }
         if (patch.appUrl !== undefined) {
           updated.onboarding = {
             ...client.onboarding,
@@ -500,6 +698,7 @@ export function useCrmStore() {
 
   const setClientSystemStatus = useCallback(
     (clientId: string, systemStatus: SystemStatus) => {
+      const operator = latestUserRef.current.name
       setData((prev) => ({
         ...prev,
         clients: prev.clients.map((client) =>
@@ -508,6 +707,7 @@ export function useCrmStore() {
                 ...client,
                 systemStatus,
                 lastMaintainedDate: getTodayDateString(),
+                updatedBy: operator,
               }
             : client,
         ),
@@ -518,10 +718,13 @@ export function useCrmStore() {
 
   const setClientTestimonialStatus = useCallback(
     (clientId: string, testimonialStatus: TestimonialStatus) => {
+      const operator = latestUserRef.current.name
       setData((prev) => ({
         ...prev,
         clients: prev.clients.map((client) =>
-          client.id === clientId ? { ...client, testimonialStatus } : client,
+          client.id === clientId
+            ? { ...client, testimonialStatus, updatedBy: operator }
+            : client,
         ),
       }))
     },
@@ -538,7 +741,9 @@ export function useCrmStore() {
       currentMonthNumber: number
       setupFeePaid: boolean
     }) => {
+      if (latestUserRef.current.role !== 'admin') return
       const today = getTodayDateString()
+      const operator = latestUserRef.current.name
       const newClient: Client = {
         id: makeId('client'),
         venueName: input.venueName,
@@ -561,6 +766,7 @@ export function useCrmStore() {
         lastMaintainedDate: today,
         testimonialStatus: 'not_due',
         countsTowardQuota: true,
+        updatedBy: operator,
         createdAt: today,
       }
       setData((prev) => ({
@@ -573,22 +779,25 @@ export function useCrmStore() {
 
   // --- Tweaks (微調) ---
   const addTweak = useCallback((input: Omit<TweakRecord, 'id'>) => {
+    const operator = latestUserRef.current.name
     const newRecord: TweakRecord = {
       ...input,
       id: makeId('tweak'),
+      updatedBy: operator,
     }
     setData((prev) => ({
       ...prev,
       tweaks: [newRecord, ...prev.tweaks],
       clients: prev.clients.map((c) =>
         c.id === input.clientId
-          ? { ...c, lastMaintainedDate: input.date }
+          ? { ...c, lastMaintainedDate: input.date, updatedBy: operator }
           : c,
       ),
     }))
   }, [])
 
   const toggleTweakStatus = useCallback((tweakId: string) => {
+    const operator = latestUserRef.current.name
     setData((prev) => ({
       ...prev,
       tweaks: prev.tweaks.map((item) =>
@@ -596,6 +805,7 @@ export function useCrmStore() {
           ? {
               ...item,
               status: item.status === 'completed' ? 'in_progress' : 'completed',
+              updatedBy: operator,
             }
           : item,
       ),
@@ -633,12 +843,14 @@ export function useCrmStore() {
   }, [])
 
   const importJsonData = useCallback((rawJson: string) => {
+    if (latestUserRef.current.role !== 'admin') return
     const parsed = storageService.parseImportJson(rawJson)
     setData(parsed)
   }, [])
 
   const clearAllData = useCallback(() => {
-    const empty = storageService.clear()
+    if (latestUserRef.current.role !== 'admin') return
+    const empty = storageService.clear(latestDataRef.current.accounts)
     setData(empty)
   }, [])
 
@@ -661,6 +873,10 @@ export function useCrmStore() {
     testGasConnection,
     pullFromCloud,
     pushToCloud,
+    changeOwnPassword,
+    renameAgentAccount,
+    resetAgentPassword,
+    toggleAgentActive,
     addLead,
     updateLead,
     deleteLead,

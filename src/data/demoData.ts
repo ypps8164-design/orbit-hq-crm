@@ -1,6 +1,7 @@
 import type { CrmData } from '../types/crm'
+import { createDefaultAccounts } from '../services/authLock'
 
-export const CURRENT_DATA_VERSION = 2
+export const CURRENT_DATA_VERSION = 3
 
 export function createInitialData(now: Date = new Date()): CrmData {
   return {
@@ -26,5 +27,6 @@ export function createInitialData(now: Date = new Date()): CrmData {
         },
       ],
     },
+    accounts: createDefaultAccounts(now),
   }
 }

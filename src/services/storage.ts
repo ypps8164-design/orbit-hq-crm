@@ -1,9 +1,11 @@
 import type { CrmData } from '../types/crm'
 import { CURRENT_DATA_VERSION, createInitialData } from '../data/demoData'
+import { normalizeAccounts } from './authLock'
 import { getTodayDateString } from '../utils/billing'
 
-const LEGACY_STORAGE_KEYS = ['orbit_hq_crm_v1']
-const STORAGE_KEY = 'orbit_hq_crm_v2'
+const DEMO_STORAGE_KEY = 'orbit_hq_crm_v1'
+const PREV_PROD_STORAGE_KEY = 'orbit_hq_crm_v2'
+const STORAGE_KEY = 'orbit_hq_crm_v3'
 
 /**
  * 抽離式資料存取介面：
@@ -23,7 +25,7 @@ export {
 export interface CrmStorageAdapter {
   load(): CrmData
   save(data: CrmData): void
-  clear(): CrmData
+  clear(preserveAccounts?: CrmData['accounts']): CrmData
   exportJson(data: CrmData): string
   parseImportJson(rawJson: string): CrmData
 }
@@ -41,11 +43,9 @@ function isValidCrmData(value: unknown): value is CrmData {
   )
 }
 
-function purgeLegacyDemoCache(): void {
+function purgeDemoCache(): void {
   try {
-    for (const oldKey of LEGACY_STORAGE_KEYS) {
-      window.localStorage.removeItem(oldKey)
-    }
+    window.localStorage.removeItem(DEMO_STORAGE_KEY)
   } catch {
     // Ignore storage cleanup errors
   }
@@ -53,24 +53,42 @@ function purgeLegacyDemoCache(): void {
 
 class LocalStorageAdapter implements CrmStorageAdapter {
   load(): CrmData {
-    purgeLegacyDemoCache()
+    purgeDemoCache()
     try {
-      const raw = window.localStorage.getItem(STORAGE_KEY)
-      if (!raw) {
-        const initial = createInitialData()
-        this.save(initial)
-        return initial
+      const rawV3 = window.localStorage.getItem(STORAGE_KEY)
+      if (rawV3) {
+        const parsed: unknown = JSON.parse(rawV3)
+        if (isValidCrmData(parsed)) {
+          return {
+            ...parsed,
+            version: CURRENT_DATA_VERSION,
+            accounts: normalizeAccounts(parsed.accounts),
+          }
+        }
       }
-      const parsed: unknown = JSON.parse(raw)
-      if (isValidCrmData(parsed) && parsed.version >= CURRENT_DATA_VERSION) {
-        return parsed
+
+      // Migrate cleanly from v2 production cache if present (preserving user's real data)
+      const rawV2 = window.localStorage.getItem(PREV_PROD_STORAGE_KEY)
+      if (rawV2) {
+        const parsedV2: unknown = JSON.parse(rawV2)
+        if (isValidCrmData(parsedV2)) {
+          const migrated: CrmData = {
+            ...parsedV2,
+            version: CURRENT_DATA_VERSION,
+            accounts: normalizeAccounts(parsedV2.accounts),
+            updatedAt: new Date().toISOString(),
+          }
+          this.save(migrated)
+          window.localStorage.removeItem(PREV_PROD_STORAGE_KEY)
+          return migrated
+        }
       }
     } catch {
       // Fallback to clean initial state if storage is unavailable or corrupted
     }
-    const fallback = createInitialData()
-    this.save(fallback)
-    return fallback
+    const initial = createInitialData()
+    this.save(initial)
+    return initial
   }
 
   save(data: CrmData): void {
@@ -78,6 +96,7 @@ class LocalStorageAdapter implements CrmStorageAdapter {
       const payload: CrmData = {
         ...data,
         version: CURRENT_DATA_VERSION,
+        accounts: normalizeAccounts(data.accounts),
         updatedAt: new Date().toISOString(),
       }
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload))
@@ -86,9 +105,12 @@ class LocalStorageAdapter implements CrmStorageAdapter {
     }
   }
 
-  clear(): CrmData {
-    purgeLegacyDemoCache()
+  clear(preserveAccounts?: CrmData['accounts']): CrmData {
+    purgeDemoCache()
     const empty = createInitialData()
+    if (preserveAccounts && preserveAccounts.length > 0) {
+      empty.accounts = normalizeAccounts(preserveAccounts)
+    }
     this.save(empty)
     return empty
   }
@@ -113,6 +135,7 @@ class LocalStorageAdapter implements CrmStorageAdapter {
     return {
       ...parsed,
       version: CURRENT_DATA_VERSION,
+      accounts: normalizeAccounts(parsed.accounts),
       updatedAt: new Date().toISOString(),
     }
   }

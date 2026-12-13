@@ -153,6 +153,11 @@ export function OnboardingTab({
                         正式上線日期：{client.onboarding.launchedAt}
                       </p>
                     )}
+                    {client.updatedBy && (
+                      <p className="mt-1.5 text-[11px] text-[#94A3B8]">
+                        最後更新：{client.updatedBy}
+                      </p>
+                    )}
                   </div>
                 </button>
 

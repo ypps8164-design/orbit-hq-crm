@@ -19,6 +19,7 @@ import { EmptyState } from '../layout/EmptyState'
 import { TweakFormModal } from './TweakFormModal'
 
 interface TweaksTabProps {
+  isAdmin: boolean
   clients: Client[]
   tweaks: TweakRecord[]
   currentMonth: string
@@ -29,6 +30,7 @@ interface TweaksTabProps {
 }
 
 export function TweaksTab({
+  isAdmin,
   clients,
   tweaks,
   currentMonth,
@@ -203,7 +205,7 @@ export function TweaksTab({
                                     }`}
                                   >
                                     {record.billingType === 'extra_quote'
-                                      ? record.extraQuoteAmount
+                                      ? isAdmin && record.extraQuoteAmount
                                         ? `額外報價 ${formatCurrency(record.extraQuoteAmount)}`
                                         : '額外報價'
                                       : '免費額度'}
@@ -242,6 +244,11 @@ export function TweaksTab({
                               <p className="mt-1.5 text-xs leading-relaxed text-[#334155]">
                                 {record.summary}
                               </p>
+                              {record.updatedBy && (
+                                <p className="mt-1.5 text-[11px] text-[#94A3B8]">
+                                  最後更新：{record.updatedBy}
+                                </p>
+                              )}
                             </div>
                           )
                         })}
@@ -276,6 +283,7 @@ export function TweaksTab({
 
       <TweakFormModal
         open={Boolean(targetClient)}
+        isAdmin={isAdmin}
         client={targetClient}
         selectedMonth={selectedMonth}
         existingCountInMonth={
