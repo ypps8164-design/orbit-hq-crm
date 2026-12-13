@@ -1,0 +1,214 @@
+import {
+  createEmptyOnboardingSteps,
+  type Client,
+  type CrmData,
+} from '../types/crm'
+
+const GAS_CONFIG_KEY = 'orbit_hq_crm_gas_config_v1'
+
+export interface GasConfig {
+  enabled: boolean
+  webAppUrl: string
+  apiToken: string
+}
+
+export interface GasPingResult {
+  spreadsheetName: string
+  sheets: string[]
+  serverTime: string
+}
+
+export interface GasLoadResult {
+  initialized: boolean
+  data: CrmData
+  serverTime: string
+}
+
+export interface GasSaveResult {
+  updatedAt: string
+}
+
+function getEnvDefaultConfig(): GasConfig {
+  const envUrl = (import.meta.env.VITE_GAS_WEB_APP_URL ?? '').trim()
+  const envToken = (import.meta.env.VITE_GAS_API_TOKEN ?? '').trim()
+  return {
+    enabled: Boolean(envUrl),
+    webAppUrl: envUrl,
+    apiToken: envToken,
+  }
+}
+
+export function loadGasConfig(): GasConfig {
+  try {
+    const raw = window.localStorage.getItem(GAS_CONFIG_KEY)
+    if (!raw) return getEnvDefaultConfig()
+    const parsed = JSON.parse(raw) as Partial<GasConfig>
+    const webAppUrl =
+      typeof parsed.webAppUrl === 'string' ? parsed.webAppUrl.trim() : ''
+    const apiToken =
+      typeof parsed.apiToken === 'string' ? parsed.apiToken.trim() : ''
+    return {
+      enabled: Boolean(parsed.enabled && webAppUrl),
+      webAppUrl,
+      apiToken,
+    }
+  } catch {
+    return getEnvDefaultConfig()
+  }
+}
+
+export function saveGasConfig(config: GasConfig): GasConfig {
+  const normalized: GasConfig = {
+    enabled: Boolean(config.enabled && config.webAppUrl.trim()),
+    webAppUrl: config.webAppUrl.trim(),
+    apiToken: config.apiToken.trim(),
+  }
+  try {
+    window.localStorage.setItem(GAS_CONFIG_KEY, JSON.stringify(normalized))
+  } catch {
+    // Ignore localStorage write errors
+  }
+  return normalized
+}
+
+export function validateGasUrl(url: string): string | null {
+  const trimmed = url.trim()
+  if (!trimmed) return '請輸入 Google Apps Script 網頁應用程式網址'
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'https:') {
+      return '網址必須以 https:// 開頭'
+    }
+  } catch {
+    return '網址格式不正確，請貼上完整的 /exec 部署網址'
+  }
+  return null
+}
+
+function normalizeRemoteData(raw: CrmData): CrmData {
+  const normalizedClients: Client[] = (raw.clients ?? []).map((client) => ({
+    ...client,
+    monthlyPayments: client.monthlyPayments ?? {},
+    onboarding: {
+      launchedAt: client.onboarding?.launchedAt,
+      steps: createEmptyOnboardingSteps(client.onboarding?.steps),
+    },
+  }))
+
+  return {
+    version: raw.version || 1,
+    updatedAt: raw.updatedAt || new Date().toISOString(),
+    leads: Array.isArray(raw.leads) ? raw.leads : [],
+    clients: normalizedClients,
+    tweaks: Array.isArray(raw.tweaks) ? raw.tweaks : [],
+    settings: {
+      appQuotaLimit:
+        raw.settings?.appQuotaLimit === null
+          ? null
+          : Number(raw.settings?.appQuotaLimit) || 5,
+      internalApps: Array.isArray(raw.settings?.internalApps)
+        ? raw.settings.internalApps
+        : [],
+    },
+  }
+}
+
+async function parseGasJsonResponse<T>(res: Response): Promise<T> {
+  const text = await res.text()
+  if (!res.ok) {
+    throw new Error(`雲端回應異常（HTTP ${res.status}）`)
+  }
+  try {
+    const json = JSON.parse(text) as { ok?: boolean; error?: string } & T
+    if (json.ok === false) {
+      throw new Error(json.error || 'Google Apps Script 回傳錯誤')
+    }
+    return json
+  } catch (err) {
+    if (err instanceof Error && !err.message.includes('JSON')) {
+      throw err
+    }
+    throw new Error(
+      '無法解析雲端回應，請確認 Apps Script 部署權限已設為「所有人 (Anyone)」且網址以 /exec 結尾。',
+    )
+  }
+}
+
+export class GasStorageAdapter {
+  async ping(config: GasConfig): Promise<GasPingResult> {
+    const urlError = validateGasUrl(config.webAppUrl)
+    if (urlError) throw new Error(urlError)
+
+    const target = new URL(config.webAppUrl.trim())
+    target.searchParams.set('action', 'ping')
+    if (config.apiToken.trim()) {
+      target.searchParams.set('token', config.apiToken.trim())
+    }
+
+    const res = await fetch(target.toString(), {
+      method: 'GET',
+      redirect: 'follow',
+    })
+    const parsed = await parseGasJsonResponse<GasPingResult>(res)
+    return {
+      spreadsheetName: parsed.spreadsheetName || 'Google Sheets',
+      sheets: parsed.sheets || ['Leads', 'Clients', 'Tweaks', 'Settings'],
+      serverTime: parsed.serverTime || new Date().toISOString(),
+    }
+  }
+
+  async loadRemote(config: GasConfig): Promise<GasLoadResult> {
+    const urlError = validateGasUrl(config.webAppUrl)
+    if (urlError) throw new Error(urlError)
+
+    const target = new URL(config.webAppUrl.trim())
+    target.searchParams.set('action', 'load')
+    if (config.apiToken.trim()) {
+      target.searchParams.set('token', config.apiToken.trim())
+    }
+
+    const res = await fetch(target.toString(), {
+      method: 'GET',
+      redirect: 'follow',
+    })
+    const parsed = await parseGasJsonResponse<GasLoadResult>(res)
+    return {
+      initialized: Boolean(parsed.initialized),
+      data: normalizeRemoteData(parsed.data),
+      serverTime: parsed.serverTime || new Date().toISOString(),
+    }
+  }
+
+  async saveRemote(
+    config: GasConfig,
+    data: CrmData,
+  ): Promise<GasSaveResult> {
+    const urlError = validateGasUrl(config.webAppUrl)
+    if (urlError) throw new Error(urlError)
+
+    // 使用 text/plain;charset=utf-8 作為 CORS Simple Request，避免 Apps Script 不支援 OPTIONS Preflight 的問題
+    const res = await fetch(config.webAppUrl.trim(), {
+      method: 'POST',
+      redirect: 'follow',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: JSON.stringify({
+        action: 'save',
+        token: config.apiToken.trim() || undefined,
+        data: {
+          ...data,
+          version: 1,
+          updatedAt: new Date().toISOString(),
+        },
+      }),
+    })
+
+    const parsed = await parseGasJsonResponse<GasSaveResult>(res)
+    return {
+      updatedAt: parsed.updatedAt || new Date().toISOString(),
+    }
+  }
+}
+
+export const gasStorageService = new GasStorageAdapter()
