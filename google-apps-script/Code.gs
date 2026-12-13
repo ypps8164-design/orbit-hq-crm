@@ -748,7 +748,13 @@ function loadAllData_(ss) {
 }
 
 function replaceSheetRows_(sheet, headers, rows) {
-  sheet.clearContents()
+  // 確保第 1 列為完整標題列，並明確清空第 2 列以後所有舊資料（即使 rows 為空陣列 [] 也會徹底清除）
+  var lastRow = sheet.getLastRow()
+  var lastCol = Math.max(sheet.getLastColumn(), headers.length)
+  if (lastRow > 1) {
+    sheet.getRange(2, 1, lastRow - 1, lastCol).clearContent()
+  }
+
   sheet.getRange(1, 1, 1, headers.length).setValues([headers])
   sheet.setFrozenRows(1)
   sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold')
@@ -880,5 +886,6 @@ function saveAllData_(ss, data) {
     accountRows,
   )
 
+  SpreadsheetApp.flush()
   return nowIso
 }

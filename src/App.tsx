@@ -89,7 +89,7 @@ function AuthenticatedCrmApp({
     currentUser,
     onAccountUpdated,
     onAccountsChanged,
-    onForceLogout: (reason) => onLockLogout(reason),
+    onForceLogout: onLockLogout,
   })
 
   const { toast, showToast } = useToast()

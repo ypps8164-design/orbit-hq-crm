@@ -1,4 +1,4 @@
-const CACHE_NAME = 'orbit-hq-crm-shell-v3'
+const CACHE_NAME = 'orbit-hq-crm-shell-v4'
 const APP_SHELL = ['/', '/index.html', '/manifest.json', '/icons/icon-192.png']
 
 self.addEventListener('install', (event) => {

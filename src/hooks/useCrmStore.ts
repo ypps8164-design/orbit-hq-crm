@@ -83,68 +83,160 @@ export function useCrmStore({
   const [syncError, setSyncError] = useState<string | null>(null)
 
   const currentMonth = useMemo(() => getCurrentMonthKey(), [])
+
+  // Stable refs to prevent callback identity changes from ever re-triggering boot load
   const latestDataRef = useRef<CrmData>(data)
   const latestConfigRef = useRef<GasConfig>(gasConfig)
   const latestUserRef = useRef<Account>(currentUser)
-  const skipNextRemoteSaveRef = useRef<boolean>(true)
+  const onAccountUpdatedRef = useRef(onAccountUpdated)
+  const onAccountsChangedRef = useRef(onAccountsChanged)
+  const onForceLogoutRef = useRef(onForceLogout)
+
+  // Concurrency & race-condition guards
+  const hasBootPulledRef = useRef<boolean>(false)
+  const mutationVersionRef = useRef<number>(0)
+  const isSavingRef = useRef<boolean>(false)
+  const pendingResaveRef = useRef<boolean>(false)
   const debounceTimerRef = useRef<number | null>(null)
 
   latestDataRef.current = data
   latestConfigRef.current = gasConfig
   latestUserRef.current = currentUser
+  onAccountUpdatedRef.current = onAccountUpdated
+  onAccountsChangedRef.current = onAccountsChanged
+  onForceLogoutRef.current = onForceLogout
 
-  // Always cache immediately to LocalStorage for instant 0ms mobile UX & offline fallback
+  // Always persist immediately to LocalStorage for instant 0ms mobile UX & offline fallback
   useEffect(() => {
     storageService.save(data)
-    onAccountsChanged(data.accounts)
-  }, [data, onAccountsChanged])
+    onAccountsChangedRef.current(data.accounts)
+  }, [data])
 
-  // Debounced auto-save to Google Apps Script when cloud mode is enabled
-  useEffect(() => {
-    if (skipNextRemoteSaveRef.current) {
-      skipNextRemoteSaveRef.current = false
-      return
-    }
-    const cfg = latestConfigRef.current
-    if (!cfg.enabled || !cfg.webAppUrl) return
+  // Serialized cloud write queue: guarantees empty arrays (e.g. leads: []) always save cleanly and never race
+  const runSerializedCloudSave = useCallback(
+    async (
+      overrideConfig?: GasConfig,
+      overrideData?: CrmData,
+    ): Promise<{ ok: boolean; message: string }> => {
+      const cfg = overrideConfig ?? latestConfigRef.current
+      if (!cfg.enabled || !cfg.webAppUrl) {
+        return { ok: false, message: '尚未啟用 Google Apps Script 雲端同步' }
+      }
 
-    if (debounceTimerRef.current) {
-      window.clearTimeout(debounceTimerRef.current)
-    }
+      if (debounceTimerRef.current) {
+        window.clearTimeout(debounceTimerRef.current)
+        debounceTimerRef.current = null
+      }
 
-    setSyncStatus('saving')
-    setSyncError(null)
+      if (isSavingRef.current) {
+        pendingResaveRef.current = true
+        return { ok: true, message: '已排入雲端存檔佇列' }
+      }
 
-    debounceTimerRef.current = window.setTimeout(async () => {
+      isSavingRef.current = true
+      setSyncStatus('saving')
+      setSyncError(null)
+
+      let lastResult: { ok: boolean; message: string } = {
+        ok: true,
+        message: '已將目前資料同步寫入 Google Sheets',
+      }
+
       try {
-        const result = await gasStorageService.saveRemote(
-          latestConfigRef.current,
-          latestDataRef.current,
-        )
+        let payloadToSave: CrmData | undefined = overrideData
+        while (true) {
+          pendingResaveRef.current = false
+          const targetPayload = payloadToSave ?? latestDataRef.current
+          payloadToSave = undefined
+
+          const res = await gasStorageService.saveRemote(
+            overrideConfig ?? latestConfigRef.current,
+            targetPayload,
+          )
+          setLastSyncedAt(res.updatedAt)
+          setSyncError(null)
+          lastResult = {
+            ok: true,
+            message: '已將目前資料同步寫入 Google Sheets',
+          }
+
+          if (!pendingResaveRef.current) {
+            break
+          }
+        }
         setSyncStatus('synced')
-        setLastSyncedAt(result.updatedAt)
-        setSyncError(null)
+        return lastResult
       } catch (err) {
-        setSyncStatus('error')
-        setSyncError(
+        const msg =
           err instanceof Error
             ? err.message
-            : '雲端自動儲存失敗，資料已保留於本機',
-        )
+            : '雲端自動儲存失敗，資料已保留於本機'
+        setSyncStatus('error')
+        setSyncError(msg)
+        return { ok: false, message: msg }
+      } finally {
+        isSavingRef.current = false
       }
-    }, 750)
+    },
+    [],
+  )
 
+  const scheduleCloudSave = useCallback(
+    (immediate: boolean, nextData?: CrmData) => {
+      const cfg = latestConfigRef.current
+      if (!cfg.enabled || !cfg.webAppUrl) return
+
+      if (debounceTimerRef.current) {
+        window.clearTimeout(debounceTimerRef.current)
+        debounceTimerRef.current = null
+      }
+
+      if (immediate) {
+        void runSerializedCloudSave(cfg, nextData)
+        return
+      }
+
+      setSyncStatus('saving')
+      setSyncError(null)
+      debounceTimerRef.current = window.setTimeout(() => {
+        debounceTimerRef.current = null
+        void runSerializedCloudSave()
+      }, 600)
+    },
+    [runSerializedCloudSave],
+  )
+
+  // Central mutation helper: updates state, LocalStorage, mutation version, and triggers cloud save
+  const commitMutation = useCallback(
+    (
+      updater: (prev: CrmData) => CrmData,
+      options?: { immediate?: boolean },
+    ) => {
+      mutationVersionRef.current += 1
+      const next = updater(latestDataRef.current)
+      latestDataRef.current = next
+      setData(next)
+      storageService.save(next)
+      scheduleCloudSave(Boolean(options?.immediate), next)
+      return next
+    },
+    [scheduleCloudSave],
+  )
+
+  // Clean up debounce timer on unmount
+  useEffect(() => {
     return () => {
       if (debounceTimerRef.current) {
         window.clearTimeout(debounceTimerRef.current)
       }
     }
-  }, [data])
+  }, [])
 
-  // Pull latest data from Google Sheets
+  // Pull latest data from Google Sheets (protected against overwriting newer local edits/deletes)
   const pullFromCloud = useCallback(
     async (
       overrideConfig?: GasConfig,
+      options?: { force?: boolean },
     ): Promise<{ ok: boolean; initialized: boolean; message: string }> => {
       const cfg = overrideConfig ?? latestConfigRef.current
       if (!cfg.webAppUrl) {
@@ -155,17 +247,38 @@ export function useCrmStore({
         }
       }
 
-      if (debounceTimerRef.current) {
-        window.clearTimeout(debounceTimerRef.current)
+      // If a save/delete is currently pending or in flight and this is NOT an explicit manual pull, do not overwrite!
+      if (!options?.force && (isSavingRef.current || debounceTimerRef.current)) {
+        return {
+          ok: true,
+          initialized: true,
+          message: '目前正在同步寫入中，已略過舊資料覆蓋',
+        }
       }
 
+      const versionBeforeLoad = mutationVersionRef.current
       setSyncStatus('loading')
       setSyncError(null)
 
       try {
         const res = await gasStorageService.loadRemote(cfg)
+
+        // Race-condition guard: if the user edited/deleted anything while loadRemote was in flight, discard stale load!
+        if (
+          !options?.force &&
+          (mutationVersionRef.current !== versionBeforeLoad ||
+            isSavingRef.current ||
+            debounceTimerRef.current !== null)
+        ) {
+          return {
+            ok: true,
+            initialized: res.initialized,
+            message: '偵測到更新中的本機異動，已保留最新操作並略過舊快照',
+          }
+        }
+
         if (res.initialized) {
-          skipNextRemoteSaveRef.current = true
+          latestDataRef.current = res.data
           setData(res.data)
           storageService.save(res.data)
           setSyncStatus('synced')
@@ -177,7 +290,7 @@ export function useCrmStore({
           const resolved = resolveActiveAccount(savedSession, res.data.accounts)
           if (!resolved.account) {
             clearSession()
-            onForceLogout(
+            onForceLogoutRef.current(
               resolved.reason || '帳號權限已更新，請重新登入',
             )
             return {
@@ -186,7 +299,7 @@ export function useCrmStore({
               message: resolved.reason || '帳號權限已更新',
             }
           }
-          onAccountUpdated(resolved.account)
+          onAccountUpdatedRef.current(resolved.account)
 
           return {
             ok: true,
@@ -213,10 +326,10 @@ export function useCrmStore({
         return { ok: false, initialized: false, message: msg }
       }
     },
-    [onAccountUpdated, onForceLogout],
+    [],
   )
 
-  // Push current local data immediately to Google Sheets
+  // Manual push button handler
   const pushToCloud = useCallback(
     async (
       overrideConfig?: GasConfig,
@@ -226,30 +339,9 @@ export function useCrmStore({
       if (!cfg.webAppUrl) {
         return { ok: false, message: '尚未設定 Google Apps Script 網址' }
       }
-
-      if (debounceTimerRef.current) {
-        window.clearTimeout(debounceTimerRef.current)
-      }
-
-      setSyncStatus('saving')
-      setSyncError(null)
-
-      try {
-        const payload = overrideData ?? latestDataRef.current
-        const res = await gasStorageService.saveRemote(cfg, payload)
-        setSyncStatus('synced')
-        setLastSyncedAt(res.updatedAt)
-        setSyncError(null)
-        return { ok: true, message: '已將目前資料同步寫入 Google Sheets' }
-      } catch (err) {
-        const msg =
-          err instanceof Error ? err.message : '寫入 Google Sheets 失敗'
-        setSyncStatus('error')
-        setSyncError(msg)
-        return { ok: false, message: msg }
-      }
+      return runSerializedCloudSave({ ...cfg, enabled: true }, overrideData)
     },
-    [],
+    [runSerializedCloudSave],
   )
 
   const testGasConnection = useCallback(
@@ -271,6 +363,7 @@ export function useCrmStore({
       if (!saved.enabled) {
         if (debounceTimerRef.current) {
           window.clearTimeout(debounceTimerRef.current)
+          debounceTimerRef.current = null
         }
         setSyncStatus('local')
         setSyncError(null)
@@ -278,7 +371,7 @@ export function useCrmStore({
       }
 
       if (options?.autoPull !== false) {
-        const pullResult = await pullFromCloud(saved)
+        const pullResult = await pullFromCloud(saved, { force: true })
         return { ok: pullResult.ok, message: pullResult.message }
       }
 
@@ -289,8 +382,10 @@ export function useCrmStore({
     [pullFromCloud],
   )
 
-  // Initial cloud sync on app boot if cloud mode is already enabled
+  // Run initial cloud sync strictly ONCE per authenticated mount
   useEffect(() => {
+    if (hasBootPulledRef.current) return
+    hasBootPulledRef.current = true
     const initialCfg = loadGasConfig()
     if (initialCfg.enabled && initialCfg.webAppUrl) {
       void pullFromCloud(initialCfg)
@@ -377,6 +472,7 @@ export function useCrmStore({
         updatedAt: nowIso,
       }
 
+      mutationVersionRef.current += 1
       const nextData: CrmData = {
         ...latestDataRef.current,
         updatedAt: nowIso,
@@ -385,14 +481,17 @@ export function useCrmStore({
         ),
       }
 
-      skipNextRemoteSaveRef.current = true
+      latestDataRef.current = nextData
       setData(nextData)
       storageService.save(nextData)
       saveSession(updatedAccount)
-      onAccountUpdated(updatedAccount)
+      onAccountUpdatedRef.current(updatedAccount)
 
       if (latestConfigRef.current.enabled && latestConfigRef.current.webAppUrl) {
-        const pushRes = await pushToCloud(latestConfigRef.current, nextData)
+        const pushRes = await runSerializedCloudSave(
+          latestConfigRef.current,
+          nextData,
+        )
         if (!pushRes.ok) {
           return {
             ok: true,
@@ -404,7 +503,7 @@ export function useCrmStore({
 
       return { ok: true, message: '密碼已更新生效' }
     },
-    [onAccountUpdated, pushToCloud],
+    [runSerializedCloudSave],
   )
 
   const renameAgentAccount = useCallback(
@@ -413,96 +512,171 @@ export function useCrmStore({
       const trimmed = newName.trim()
       if (!trimmed) return
       const nowIso = new Date().toISOString()
-      setData((prev) => ({
-        ...prev,
-        accounts: prev.accounts.map((a) =>
-          a.id === accountId && a.role === 'agent'
-            ? { ...a, name: trimmed, updatedAt: nowIso }
-            : a,
-        ),
-      }))
+      commitMutation(
+        (prev) => ({
+          ...prev,
+          accounts: prev.accounts.map((a) =>
+            a.id === accountId && a.role === 'agent'
+              ? { ...a, name: trimmed, updatedAt: nowIso }
+              : a,
+          ),
+        }),
+        { immediate: true },
+      )
     },
-    [],
+    [commitMutation],
   )
 
-  const resetAgentPassword = useCallback((accountId: string) => {
-    if (latestUserRef.current.role !== 'admin') return
-    const nowIso = new Date().toISOString()
-    setData((prev) => ({
-      ...prev,
-      accounts: prev.accounts.map((a) =>
-        a.id === accountId && a.role === 'agent'
-          ? {
-              ...a,
-              passwordHash: hashPassword(a.id, DEFAULT_AGENT_PASSCODE),
-              isDefaultPassword: true,
-              sessionVersion: a.sessionVersion + 1,
-              updatedAt: nowIso,
-            }
-          : a,
-      ),
-    }))
-  }, [])
+  const resetAgentPassword = useCallback(
+    (accountId: string) => {
+      if (latestUserRef.current.role !== 'admin') return
+      const nowIso = new Date().toISOString()
+      commitMutation(
+        (prev) => ({
+          ...prev,
+          accounts: prev.accounts.map((a) =>
+            a.id === accountId && a.role === 'agent'
+              ? {
+                  ...a,
+                  passwordHash: hashPassword(a.id, DEFAULT_AGENT_PASSCODE),
+                  isDefaultPassword: true,
+                  sessionVersion: a.sessionVersion + 1,
+                  updatedAt: nowIso,
+                }
+              : a,
+          ),
+        }),
+        { immediate: true },
+      )
+    },
+    [commitMutation],
+  )
 
-  const toggleAgentActive = useCallback((accountId: string) => {
-    if (latestUserRef.current.role !== 'admin') return
-    const nowIso = new Date().toISOString()
-    setData((prev) => ({
-      ...prev,
-      accounts: prev.accounts.map((a) =>
-        a.id === accountId && a.role === 'agent'
-          ? {
-              ...a,
-              active: !a.active,
-              sessionVersion: a.sessionVersion + 1,
-              updatedAt: nowIso,
-            }
-          : a,
-      ),
-    }))
-  }, [])
+  const toggleAgentActive = useCallback(
+    (accountId: string) => {
+      if (latestUserRef.current.role !== 'admin') return
+      const nowIso = new Date().toISOString()
+      commitMutation(
+        (prev) => ({
+          ...prev,
+          accounts: prev.accounts.map((a) =>
+            a.id === accountId && a.role === 'agent'
+              ? {
+                  ...a,
+                  active: !a.active,
+                  sessionVersion: a.sessionVersion + 1,
+                  updatedAt: nowIso,
+                }
+              : a,
+          ),
+        }),
+        { immediate: true },
+      )
+    },
+    [commitMutation],
+  )
 
   // --- Leads (漏斗) ---
-  const addLead = useCallback((input: Omit<Lead, 'id' | 'createdAt'>) => {
-    const newLead: Lead = {
-      ...input,
-      id: makeId('lead'),
-      updatedBy: latestUserRef.current.name,
-      createdAt: getTodayDateString(),
-    }
-    setData((prev) => ({
-      ...prev,
-      leads: [newLead, ...prev.leads],
-    }))
-    return newLead
-  }, [])
+  const addLead = useCallback(
+    (input: Omit<Lead, 'id' | 'createdAt'>) => {
+      const newLead: Lead = {
+        ...input,
+        id: makeId('lead'),
+        updatedBy: latestUserRef.current.name,
+        createdAt: getTodayDateString(),
+      }
+      commitMutation(
+        (prev) => ({
+          ...prev,
+          leads: [newLead, ...prev.leads],
+        }),
+        { immediate: true },
+      )
+      return newLead
+    },
+    [commitMutation],
+  )
 
-  const updateLead = useCallback((id: string, patch: Partial<Lead>) => {
-    const operator = latestUserRef.current.name
-    setData((prev) => ({
-      ...prev,
-      leads: prev.leads.map((lead) =>
-        lead.id === id ? { ...lead, ...patch, updatedBy: operator } : lead,
-      ),
-    }))
-  }, [])
+  const updateLead = useCallback(
+    (id: string, patch: Partial<Lead>) => {
+      const operator = latestUserRef.current.name
+      commitMutation(
+        (prev) => ({
+          ...prev,
+          leads: prev.leads.map((lead) =>
+            lead.id === id ? { ...lead, ...patch, updatedBy: operator } : lead,
+          ),
+        }),
+        { immediate: true },
+      )
+    },
+    [commitMutation],
+  )
 
-  const deleteLead = useCallback((id: string) => {
-    setData((prev) => ({
-      ...prev,
-      leads: prev.leads.filter((lead) => lead.id !== id),
-    }))
-  }, [])
+  const deleteLead = useCallback(
+    (id: string) => {
+      commitMutation(
+        (prev) => ({
+          ...prev,
+          leads: prev.leads.filter((lead) => lead.id !== id),
+        }),
+        { immediate: true },
+      )
+    },
+    [commitMutation],
+  )
 
   const convertLeadToClient = useCallback(
     (leadId: string, plan: PlanType) => {
       const today = getTodayDateString()
       const operator = latestUserRef.current.name
       const clientId = makeId('client')
-      setData((prev) => {
-        const lead = prev.leads.find((l) => l.id === leadId)
-        if (!lead) return prev
-        if (lead.convertedClientId) {
+      commitMutation(
+        (prev) => {
+          const lead = prev.leads.find((l) => l.id === leadId)
+          if (!lead) return prev
+          if (lead.convertedClientId) {
+            return {
+              ...prev,
+              leads: prev.leads.map((l) =>
+                l.id === leadId
+                  ? {
+                      ...l,
+                      stage: 'signed',
+                      lastContactDate: today,
+                      updatedBy: operator,
+                    }
+                  : l,
+              ),
+            }
+          }
+          const newClient: Client = {
+            id: clientId,
+            leadId: lead.id,
+            venueName: lead.venueName,
+            businessType: lead.businessType,
+            contactName: lead.contactName,
+            plan,
+            contractStartDate: today,
+            contractMonths: PLAN_CONFIG[plan].minContractMonths,
+            currentMonthNumber: 1,
+            setupFeePaid: false,
+            monthlyPayments: {
+              [currentMonth]: 'unpaid',
+            },
+            onboarding: {
+              steps: createEmptyOnboardingSteps(),
+            },
+            systemStatus: 'onboarding',
+            glideAccountNote: '總部主帳號｜新簽約待配置',
+            appUrl: '',
+            lastMaintainedDate: today,
+            testimonialStatus: 'not_due',
+            countsTowardQuota: true,
+            updatedBy: operator,
+            createdAt: today,
+          }
+
           return {
             ...prev,
             leads: prev.leads.map((l) =>
@@ -511,57 +685,18 @@ export function useCrmStore({
                     ...l,
                     stage: 'signed',
                     lastContactDate: today,
+                    convertedClientId: clientId,
                     updatedBy: operator,
                   }
                 : l,
             ),
+            clients: [newClient, ...prev.clients],
           }
-        }
-        const newClient: Client = {
-          id: clientId,
-          leadId: lead.id,
-          venueName: lead.venueName,
-          businessType: lead.businessType,
-          contactName: lead.contactName,
-          plan,
-          contractStartDate: today,
-          contractMonths: PLAN_CONFIG[plan].minContractMonths,
-          currentMonthNumber: 1,
-          setupFeePaid: false,
-          monthlyPayments: {
-            [currentMonth]: 'unpaid',
-          },
-          onboarding: {
-            steps: createEmptyOnboardingSteps(),
-          },
-          systemStatus: 'onboarding',
-          glideAccountNote: '總部主帳號｜新簽約待配置',
-          appUrl: '',
-          lastMaintainedDate: today,
-          testimonialStatus: 'not_due',
-          countsTowardQuota: true,
-          updatedBy: operator,
-          createdAt: today,
-        }
-
-        return {
-          ...prev,
-          leads: prev.leads.map((l) =>
-            l.id === leadId
-              ? {
-                  ...l,
-                  stage: 'signed',
-                  lastContactDate: today,
-                  convertedClientId: clientId,
-                  updatedBy: operator,
-                }
-              : l,
-          ),
-          clients: [newClient, ...prev.clients],
-        }
-      })
+        },
+        { immediate: true },
+      )
     },
-    [currentMonth],
+    [commitMutation, currentMonth],
   )
 
   // --- Onboarding (開通) ---
@@ -573,162 +708,194 @@ export function useCrmStore({
     ) => {
       const today = getTodayDateString()
       const operator = latestUserRef.current.name
-      setData((prev) => ({
-        ...prev,
-        clients: prev.clients.map((client) => {
-          if (client.id !== clientId) return client
-          const currentStep = client.onboarding.steps[stepKey]
-          const nextStep = {
-            done: patch.done ?? currentStep.done,
-            value: patch.value ?? currentStep.value,
-          }
-          const nextAppUrl =
-            stepKey === 'url_delivered' && patch.value !== undefined
-              ? patch.value.trim()
-              : client.appUrl
-          return {
-            ...client,
-            appUrl: nextAppUrl,
-            lastMaintainedDate: today,
-            updatedBy: operator,
-            onboarding: {
-              ...client.onboarding,
-              steps: {
-                ...client.onboarding.steps,
-                [stepKey]: nextStep,
+      // Debounce text input typing, save checkbox toggles immediately
+      const isCheckboxToggle = patch.done !== undefined && patch.value === undefined
+      commitMutation(
+        (prev) => ({
+          ...prev,
+          clients: prev.clients.map((client) => {
+            if (client.id !== clientId) return client
+            const currentStep = client.onboarding.steps[stepKey]
+            const nextStep = {
+              done: patch.done ?? currentStep.done,
+              value: patch.value ?? currentStep.value,
+            }
+            const nextAppUrl =
+              stepKey === 'url_delivered' && patch.value !== undefined
+                ? patch.value.trim()
+                : client.appUrl
+            return {
+              ...client,
+              appUrl: nextAppUrl,
+              lastMaintainedDate: today,
+              updatedBy: operator,
+              onboarding: {
+                ...client.onboarding,
+                steps: {
+                  ...client.onboarding.steps,
+                  [stepKey]: nextStep,
+                },
               },
-            },
-          }
+            }
+          }),
         }),
-      }))
+        { immediate: isCheckboxToggle },
+      )
     },
-    [],
+    [commitMutation],
   )
 
-  const markClientLaunched = useCallback((clientId: string) => {
-    const today = getTodayDateString()
-    const operator = latestUserRef.current.name
-    setData((prev) => ({
-      ...prev,
-      clients: prev.clients.map((client) => {
-        if (client.id !== clientId) return client
-        const allDone = ONBOARDING_STEPS.every(
-          (step) => client.onboarding.steps[step.key]?.done,
-        )
-        if (!allDone) return client
-        return {
-          ...client,
-          systemStatus: 'active',
-          lastMaintainedDate: today,
-          updatedBy: operator,
-          onboarding: {
-            ...client.onboarding,
-            launchedAt: client.onboarding.launchedAt ?? today,
-          },
-        }
-      }),
-    }))
-  }, [])
+  const markClientLaunched = useCallback(
+    (clientId: string) => {
+      const today = getTodayDateString()
+      const operator = latestUserRef.current.name
+      commitMutation(
+        (prev) => ({
+          ...prev,
+          clients: prev.clients.map((client) => {
+            if (client.id !== clientId) return client
+            const allDone = ONBOARDING_STEPS.every(
+              (step) => client.onboarding.steps[step.key]?.done,
+            )
+            if (!allDone) return client
+            return {
+              ...client,
+              systemStatus: 'active',
+              lastMaintainedDate: today,
+              updatedBy: operator,
+              onboarding: {
+                ...client.onboarding,
+                launchedAt: client.onboarding.launchedAt ?? today,
+              },
+            }
+          }),
+        }),
+        { immediate: true },
+      )
+    },
+    [commitMutation],
+  )
 
   // --- Billing & Client General (帳務 & 系統) ---
   const toggleMonthlyPayment = useCallback(
     (clientId: string, monthKey: string = currentMonth) => {
       if (latestUserRef.current.role !== 'admin') return
       const operator = latestUserRef.current.name
-      setData((prev) => ({
-        ...prev,
-        clients: prev.clients.map((client) => {
-          if (client.id !== clientId) return client
-          const current = getClientPaymentStatus(client, monthKey)
-          const nextStatus = current === 'paid' ? 'unpaid' : 'paid'
-          return {
-            ...client,
-            updatedBy: operator,
-            monthlyPayments: {
-              ...client.monthlyPayments,
-              [monthKey]: nextStatus,
-            },
-          }
+      commitMutation(
+        (prev) => ({
+          ...prev,
+          clients: prev.clients.map((client) => {
+            if (client.id !== clientId) return client
+            const current = getClientPaymentStatus(client, monthKey)
+            const nextStatus = current === 'paid' ? 'unpaid' : 'paid'
+            return {
+              ...client,
+              updatedBy: operator,
+              monthlyPayments: {
+                ...client.monthlyPayments,
+                [monthKey]: nextStatus,
+              },
+            }
+          }),
         }),
-      }))
+        { immediate: true },
+      )
     },
-    [currentMonth],
+    [commitMutation, currentMonth],
   )
 
-  const toggleSetupFeePaid = useCallback((clientId: string) => {
-    if (latestUserRef.current.role !== 'admin') return
-    const operator = latestUserRef.current.name
-    setData((prev) => ({
-      ...prev,
-      clients: prev.clients.map((client) =>
-        client.id === clientId
-          ? {
-              ...client,
-              setupFeePaid: !client.setupFeePaid,
-              updatedBy: operator,
-            }
-          : client,
-      ),
-    }))
-  }, [])
+  const toggleSetupFeePaid = useCallback(
+    (clientId: string) => {
+      if (latestUserRef.current.role !== 'admin') return
+      const operator = latestUserRef.current.name
+      commitMutation(
+        (prev) => ({
+          ...prev,
+          clients: prev.clients.map((client) =>
+            client.id === clientId
+              ? {
+                  ...client,
+                  setupFeePaid: !client.setupFeePaid,
+                  updatedBy: operator,
+                }
+              : client,
+          ),
+        }),
+        { immediate: true },
+      )
+    },
+    [commitMutation],
+  )
 
-  const updateClient = useCallback((clientId: string, patch: Partial<Client>) => {
-    const operator = latestUserRef.current.name
-    setData((prev) => ({
-      ...prev,
-      clients: prev.clients.map((client) => {
-        if (client.id !== clientId) return client
-        const updated: Client = { ...client, ...patch, updatedBy: operator }
-        if (patch.appUrl !== undefined) {
-          updated.onboarding = {
-            ...client.onboarding,
-            steps: {
-              ...client.onboarding.steps,
-              url_delivered: {
-                ...client.onboarding.steps.url_delivered,
-                value: patch.appUrl,
-              },
-            },
-          }
-        }
-        return updated
-      }),
-    }))
-  }, [])
+  const updateClient = useCallback(
+    (clientId: string, patch: Partial<Client>) => {
+      const operator = latestUserRef.current.name
+      commitMutation(
+        (prev) => ({
+          ...prev,
+          clients: prev.clients.map((client) => {
+            if (client.id !== clientId) return client
+            const updated: Client = { ...client, ...patch, updatedBy: operator }
+            if (patch.appUrl !== undefined) {
+              updated.onboarding = {
+                ...client.onboarding,
+                steps: {
+                  ...client.onboarding.steps,
+                  url_delivered: {
+                    ...client.onboarding.steps.url_delivered,
+                    value: patch.appUrl,
+                  },
+                },
+              }
+            }
+            return updated
+          }),
+        }),
+        { immediate: true },
+      )
+    },
+    [commitMutation],
+  )
 
   const setClientSystemStatus = useCallback(
     (clientId: string, systemStatus: SystemStatus) => {
       const operator = latestUserRef.current.name
-      setData((prev) => ({
-        ...prev,
-        clients: prev.clients.map((client) =>
-          client.id === clientId
-            ? {
-                ...client,
-                systemStatus,
-                lastMaintainedDate: getTodayDateString(),
-                updatedBy: operator,
-              }
-            : client,
-        ),
-      }))
+      commitMutation(
+        (prev) => ({
+          ...prev,
+          clients: prev.clients.map((client) =>
+            client.id === clientId
+              ? {
+                  ...client,
+                  systemStatus,
+                  lastMaintainedDate: getTodayDateString(),
+                  updatedBy: operator,
+                }
+              : client,
+          ),
+        }),
+        { immediate: true },
+      )
     },
-    [],
+    [commitMutation],
   )
 
   const setClientTestimonialStatus = useCallback(
     (clientId: string, testimonialStatus: TestimonialStatus) => {
       const operator = latestUserRef.current.name
-      setData((prev) => ({
-        ...prev,
-        clients: prev.clients.map((client) =>
-          client.id === clientId
-            ? { ...client, testimonialStatus, updatedBy: operator }
-            : client,
-        ),
-      }))
+      commitMutation(
+        (prev) => ({
+          ...prev,
+          clients: prev.clients.map((client) =>
+            client.id === clientId
+              ? { ...client, testimonialStatus, updatedBy: operator }
+              : client,
+          ),
+        }),
+        { immediate: true },
+      )
     },
-    [],
+    [commitMutation],
   )
 
   const addClientDirectly = useCallback(
@@ -769,90 +936,129 @@ export function useCrmStore({
         updatedBy: operator,
         createdAt: today,
       }
-      setData((prev) => ({
-        ...prev,
-        clients: [newClient, ...prev.clients],
-      }))
+      commitMutation(
+        (prev) => ({
+          ...prev,
+          clients: [newClient, ...prev.clients],
+        }),
+        { immediate: true },
+      )
     },
-    [currentMonth],
+    [commitMutation, currentMonth],
   )
 
   // --- Tweaks (微調) ---
-  const addTweak = useCallback((input: Omit<TweakRecord, 'id'>) => {
-    const operator = latestUserRef.current.name
-    const newRecord: TweakRecord = {
-      ...input,
-      id: makeId('tweak'),
-      updatedBy: operator,
-    }
-    setData((prev) => ({
-      ...prev,
-      tweaks: [newRecord, ...prev.tweaks],
-      clients: prev.clients.map((c) =>
-        c.id === input.clientId
-          ? { ...c, lastMaintainedDate: input.date, updatedBy: operator }
-          : c,
-      ),
-    }))
-  }, [])
+  const addTweak = useCallback(
+    (input: Omit<TweakRecord, 'id'>) => {
+      const operator = latestUserRef.current.name
+      const newRecord: TweakRecord = {
+        ...input,
+        id: makeId('tweak'),
+        updatedBy: operator,
+      }
+      commitMutation(
+        (prev) => ({
+          ...prev,
+          tweaks: [newRecord, ...prev.tweaks],
+          clients: prev.clients.map((c) =>
+            c.id === input.clientId
+              ? { ...c, lastMaintainedDate: input.date, updatedBy: operator }
+              : c,
+          ),
+        }),
+        { immediate: true },
+      )
+    },
+    [commitMutation],
+  )
 
-  const toggleTweakStatus = useCallback((tweakId: string) => {
-    const operator = latestUserRef.current.name
-    setData((prev) => ({
-      ...prev,
-      tweaks: prev.tweaks.map((item) =>
-        item.id === tweakId
-          ? {
-              ...item,
-              status: item.status === 'completed' ? 'in_progress' : 'completed',
-              updatedBy: operator,
-            }
-          : item,
-      ),
-    }))
-  }, [])
+  const toggleTweakStatus = useCallback(
+    (tweakId: string) => {
+      const operator = latestUserRef.current.name
+      commitMutation(
+        (prev) => ({
+          ...prev,
+          tweaks: prev.tweaks.map((item) =>
+            item.id === tweakId
+              ? {
+                  ...item,
+                  status:
+                    item.status === 'completed' ? 'in_progress' : 'completed',
+                  updatedBy: operator,
+                }
+              : item,
+          ),
+        }),
+        { immediate: true },
+      )
+    },
+    [commitMutation],
+  )
 
-  const deleteTweak = useCallback((tweakId: string) => {
-    setData((prev) => ({
-      ...prev,
-      tweaks: prev.tweaks.filter((item) => item.id !== tweakId),
-    }))
-  }, [])
+  const deleteTweak = useCallback(
+    (tweakId: string) => {
+      commitMutation(
+        (prev) => ({
+          ...prev,
+          tweaks: prev.tweaks.filter((item) => item.id !== tweakId),
+        }),
+        { immediate: true },
+      )
+    },
+    [commitMutation],
+  )
 
   // --- Settings & Backup (系統) ---
-  const setAppQuotaLimit = useCallback((limit: number | null) => {
-    setData((prev) => ({
-      ...prev,
-      settings: {
-        ...prev.settings,
-        appQuotaLimit: limit,
-      },
-    }))
-  }, [])
+  const setAppQuotaLimit = useCallback(
+    (limit: number | null) => {
+      commitMutation(
+        (prev) => ({
+          ...prev,
+          settings: {
+            ...prev.settings,
+            appQuotaLimit: limit,
+          },
+        }),
+        { immediate: true },
+      )
+    },
+    [commitMutation],
+  )
 
-  const toggleInternalApp = useCallback((appId: string) => {
-    setData((prev) => ({
-      ...prev,
-      settings: {
-        ...prev.settings,
-        internalApps: prev.settings.internalApps.map((app) =>
-          app.id === appId ? { ...app, active: !app.active } : app,
-        ),
-      },
-    }))
-  }, [])
+  const toggleInternalApp = useCallback(
+    (appId: string) => {
+      commitMutation(
+        (prev) => ({
+          ...prev,
+          settings: {
+            ...prev.settings,
+            internalApps: prev.settings.internalApps.map((app) =>
+              app.id === appId ? { ...app, active: !app.active } : app,
+            ),
+          },
+        }),
+        { immediate: true },
+      )
+    },
+    [commitMutation],
+  )
 
-  const importJsonData = useCallback((rawJson: string) => {
-    if (latestUserRef.current.role !== 'admin') return
-    const parsed = storageService.parseImportJson(rawJson)
-    setData(parsed)
-  }, [])
+  const importJsonData = useCallback(
+    (rawJson: string) => {
+      if (latestUserRef.current.role !== 'admin') return
+      const parsed = storageService.parseImportJson(rawJson)
+      commitMutation(() => parsed, { immediate: true })
+    },
+    [commitMutation],
+  )
 
   const clearAllData = useCallback(() => {
     if (latestUserRef.current.role !== 'admin') return
-    const empty = storageService.clear(latestDataRef.current.accounts)
-    setData(empty)
-  }, [])
+    commitMutation(
+      (prev) => storageService.clear(prev.accounts),
+      { immediate: true },
+    )
+  }, [commitMutation])
 
   const cloudSync = useMemo<CloudSyncState>(
     () => ({
@@ -871,7 +1077,10 @@ export function useCrmStore({
     cloudSync,
     updateGasConfig,
     testGasConnection,
-    pullFromCloud,
+    pullFromCloud: useCallback(
+      (cfg?: GasConfig) => pullFromCloud(cfg, { force: true }),
+      [pullFromCloud],
+    ),
     pushToCloud,
     changeOwnPassword,
     renameAgentAccount,
