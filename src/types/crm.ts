@@ -15,7 +15,13 @@ export interface Account {
 
 export type BusinessType = '跆拳道道館' | '兒童運動場館' | '一對一工作室'
 
-export type LeadSource = 'Threads' | 'IG' | 'FB' | 'LINE' | '轉介'
+export type LeadSource =
+  | 'Threads'
+  | 'IG'
+  | 'FB'
+  | 'LINE'
+  | '轉介'
+  | '星軌體驗版表單'
 
 export type LeadStage = 'trial' | 'audit' | 'quoting' | 'signed' | 'lost'
 
@@ -179,7 +185,14 @@ export const BUSINESS_TYPES: BusinessType[] = [
   '一對一工作室',
 ]
 
-export const LEAD_SOURCES: LeadSource[] = ['Threads', 'IG', 'FB', 'LINE', '轉介']
+export const LEAD_SOURCES: LeadSource[] = [
+  'Threads',
+  'IG',
+  'FB',
+  'LINE',
+  '轉介',
+  '星軌體驗版表單',
+]
 
 export const FUNNEL_STAGE_META: Record<
   LeadStage,

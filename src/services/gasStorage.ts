@@ -9,6 +9,11 @@ import { normalizeAccounts } from './authLock'
 
 const GAS_CONFIG_KEY = 'orbit_hq_crm_gas_config_v1'
 
+// 已部署並實測通過之星軌總部 Google Apps Script Web App 預設連線設定
+export const DEFAULT_GAS_WEB_APP_URL =
+  'https://script.google.com/macros/s/AKfycbzYS4Rfntj2Uwlp0bMRtk-PymQhyiRnm3f4UD15VYgE3BHjWJVJZxcmiCFVT7QlxBb6/exec'
+export const DEFAULT_GAS_API_TOKEN = 'orbit_hq_9k4m2x7p8w3v'
+
 export interface GasConfig {
   enabled: boolean
   webAppUrl: string
@@ -39,10 +44,12 @@ export interface GasSaveResult {
 function getEnvDefaultConfig(): GasConfig {
   const envUrl = (import.meta.env.VITE_GAS_WEB_APP_URL ?? '').trim()
   const envToken = (import.meta.env.VITE_GAS_API_TOKEN ?? '').trim()
+  const webAppUrl = envUrl || DEFAULT_GAS_WEB_APP_URL
+  const apiToken = envUrl ? envToken : envToken || DEFAULT_GAS_API_TOKEN
   return {
-    enabled: Boolean(envUrl),
-    webAppUrl: envUrl,
-    apiToken: envToken,
+    enabled: Boolean(webAppUrl),
+    webAppUrl,
+    apiToken,
   }
 }
 
@@ -55,6 +62,10 @@ export function loadGasConfig(): GasConfig {
       typeof parsed.webAppUrl === 'string' ? parsed.webAppUrl.trim() : ''
     const apiToken =
       typeof parsed.apiToken === 'string' ? parsed.apiToken.trim() : ''
+    // 若先前尚未設定過網址（空白快取），自動套用預設雲端連線設定，讓所有裝置一開啟即同步
+    if (!webAppUrl) {
+      return getEnvDefaultConfig()
+    }
     return {
       enabled: Boolean(parsed.enabled && webAppUrl),
       webAppUrl,

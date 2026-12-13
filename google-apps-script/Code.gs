@@ -1,21 +1,26 @@
 /**
- * 星軌 ORBIT｜總部客戶管理系統 (HQ CRM) — Google Apps Script Web App 後端 v2
+ * 星軌 ORBIT｜總部客戶管理系統 (HQ CRM) — Google Apps Script Web App 後端 v3
  *
  * 對應 Google Sheets 五個分頁：
- *   1. Leads     — 潛在客戶追蹤漏斗（含最後操作人 updatedBy）
+ *   1. Leads     — 潛在客戶追蹤漏斗（含最後操作人 updatedBy、支援 Glide Webhook 自動匯入）
  *   2. Clients   — 正式客戶（開通 SOP、合約帳務、系統維運、最後操作人 updatedBy）
  *   3. Tweaks    — 每月微調紀錄（含最後操作人 updatedBy）
  *   4. Settings  — 系統設定（App 額度上限、內部系統清單、初始化標記）
  *   5. Accounts  — 團隊帳號與雜湊密碼、啟用狀態、版本控管（供跨裝置即時同步）
  *
  * 更新部署方式：
- *   若您先前已部署過舊版 Code.gs，貼上新版後請點選：
+ *   貼上新版程式碼後請點選：
  *   「部署」→「管理部署作業」→ 點擊編輯（鉛筆圖示）→ 版本選擇「建立新版本」→「部署」
- *   （網址不變，前端無需重新貼上）
+ *   （網址不變，前端與 Glide Webhook 皆無需更換網址）
  */
 
-// 選填：設定一組簡易金鑰（留空字串 '' 代表不驗證金鑰；若設定，CRM 前端需填入相同金鑰）
-var API_TOKEN = ''
+// API 存取金鑰（已與星軌 CRM 前端及 Glide Webhook 預設同步）
+var API_TOKEN = 'orbit_hq_9k4m2x7p8w3v'
+
+var TAIPEI_TZ = 'Asia/Taipei'
+
+var VALID_BUSINESS_TYPES = ['跆拳道道館', '兒童運動場館', '一對一工作室']
+var DEFAULT_BUSINESS_TYPE = '跆拳道道館'
 
 var SHEET_NAMES = {
   LEADS: 'Leads',
@@ -95,6 +100,29 @@ function setupSheets() {
 }
 
 /**
+ * 可手動在 Apps Script 編輯器執行，模擬測試 Glide Webhook 巢狀格式寫入一筆體驗版名單
+ */
+function testGlideWebhook() {
+  var mockEvent = {
+    parameter: { action: 'glide_lead', token: API_TOKEN },
+    postData: {
+      contents: JSON.stringify({
+        params: {
+          studioName: { value: '星軌測試道館' },
+          contactName: { value: '王館長' },
+          contactInfo: { value: '0912-345-678 / LINE: wang_tkd' },
+          industry: { value: '跆拳道道館' },
+          note: { value: '剛體驗完免登入推廣版，想了解點名與收費功能' },
+        },
+      }),
+    },
+  }
+  var res = doPost(mockEvent)
+  Logger.log(res.getContent())
+  return res.getContent()
+}
+
+/**
  * GET 入口：
  * - ?action=ping      → 測試連線
  * - ?action=accounts  → 僅讀取帳號驗證資訊（供鎖定畫面同步密碼與停用狀態，不含任何業務與財務資料）
@@ -152,25 +180,40 @@ function doGet(e) {
 
 /**
  * POST 入口：
- * 使用 Content-Type: text/plain;charset=utf-8 傳送 JSON 字串，避開瀏覽器 CORS Preflight
- * body 格式：{ action: 'save', token?: string, data: CrmData }
+ * 1. CRM 前端同步：body { action: 'save', token?: string, data: CrmData }
+ * 2. Glide Trigger Webhook：URL ?action=glide_lead(&token=...) 或 body { action: 'glide_lead', ... }
+ *    同時相容 Glide 巢狀格式 (payload.params[key].value) 與扁平格式 (payload[key])
  */
 function doPost(e) {
   var lock = LockService.getScriptLock()
   try {
     lock.waitLock(15000)
 
+    var urlParams = (e && e.parameter) || {}
     var rawBody = (e && e.postData && e.postData.contents) || '{}'
-    var body = JSON.parse(rawBody)
+    var body = parseRequestBody_(rawBody)
 
-    if (!verifyToken_(body.token)) {
+    var token = urlParams.token || extractWebhookField_(body, 'token', '')
+    if (!verifyToken_(token)) {
       return jsonResponse_({ ok: false, error: '金鑰驗證失敗（Unauthorized）' })
     }
 
-    var action = body.action || 'save'
+    var action = urlParams.action || extractWebhookField_(body, 'action', '') || 'save'
     var ss = SpreadsheetApp.getActiveSpreadsheet()
     ensureAllSheets_(ss)
 
+    // 分支 1：Glide Trigger Webhook 自動新增潛在客戶
+    if (action === 'glide_lead') {
+      var createdLead = handleGlideLeadWebhook_(ss, body, urlParams)
+      return jsonResponse_({
+        ok: true,
+        action: 'glide_lead',
+        lead: createdLead,
+        serverTime: new Date().toISOString(),
+      })
+    }
+
+    // 分支 2：CRM 前端完整資料同步寫入
     if (action === 'save') {
       if (!body.data || typeof body.data !== 'object') {
         return jsonResponse_({ ok: false, error: '缺少有效的 data 內容' })
@@ -197,6 +240,228 @@ function doPost(e) {
     } catch (_) {
       // ignore
     }
+  }
+}
+
+// ============================================================
+// Glide Trigger Webhook 解析與寫入邏輯
+// ============================================================
+
+function parseRequestBody_(rawBody) {
+  if (!rawBody) return {}
+  try {
+    var parsed = JSON.parse(rawBody)
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch (_) {
+    return {}
+  }
+}
+
+/**
+ * 雙格式相容取值函式：
+ * 1. Glide 巢狀格式：payload.params[key].value（或 payload.params[key]）
+ * 2. 一般扁平格式：payload[key]（或 payload[key].value）
+ * 3. URL Query 參數備援：urlParams[key]
+ */
+function extractWebhookField_(payload, key, fallbackUrlParam) {
+  var rawVal = undefined
+
+  if (payload && typeof payload === 'object') {
+    // 1. 優先檢查 Glide 常見的 payload.params[key].value / payload.params[key]
+    if (payload.params && typeof payload.params === 'object') {
+      var pEntry = findCaseInsensitive_(payload.params, key)
+      if (pEntry !== undefined && pEntry !== null) {
+        if (typeof pEntry === 'object' && 'value' in pEntry) {
+          rawVal = pEntry.value
+        } else {
+          rawVal = pEntry
+        }
+      }
+    }
+
+    // 2. 檢查扁平格式 payload[key]（亦支援 payload[key].value）
+    if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') {
+      var flatEntry = findCaseInsensitive_(payload, key)
+      if (flatEntry !== undefined && flatEntry !== null) {
+        if (typeof flatEntry === 'object' && 'value' in flatEntry) {
+          rawVal = flatEntry.value
+        } else if (typeof flatEntry !== 'object') {
+          rawVal = flatEntry
+        }
+      }
+    }
+  }
+
+  // 3. 若 Body 未傳，退回檢查 URL Query 參數
+  if (
+    (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') &&
+    fallbackUrlParam !== undefined &&
+    fallbackUrlParam !== null
+  ) {
+    rawVal = fallbackUrlParam
+  }
+
+  if (rawVal === undefined || rawVal === null) return ''
+  return String(rawVal).trim()
+}
+
+function findCaseInsensitive_(obj, targetKey) {
+  if (!obj || typeof obj !== 'object') return undefined
+  if (Object.prototype.hasOwnProperty.call(obj, targetKey)) {
+    return obj[targetKey]
+  }
+  var lower = String(targetKey).toLowerCase()
+  var keys = Object.keys(obj)
+  for (var i = 0; i < keys.length; i++) {
+    if (keys[i].toLowerCase() === lower) {
+      return obj[keys[i]]
+    }
+  }
+  return undefined
+}
+
+function normalizeBusinessType_(rawIndustry) {
+  var text = String(rawIndustry || '').trim()
+  if (!text) {
+    return { businessType: DEFAULT_BUSINESS_TYPE, customIndustry: '' }
+  }
+  for (var i = 0; i < VALID_BUSINESS_TYPES.length; i++) {
+    if (text === VALID_BUSINESS_TYPES[i]) {
+      return { businessType: VALID_BUSINESS_TYPES[i], customIndustry: '' }
+    }
+  }
+  // 關鍵字寬鬆對應，同時保留原始文字避免資訊遺失
+  if (text.indexOf('跆拳') !== -1 || text.indexOf('道館') !== -1 || text.indexOf('武術') !== -1) {
+    return { businessType: '跆拳道道館', customIndustry: text }
+  }
+  if (text.indexOf('兒童') !== -1 || text.indexOf('體適能') !== -1 || text.indexOf('幼兒') !== -1) {
+    return { businessType: '兒童運動場館', customIndustry: text }
+  }
+  if (text.indexOf('一對一') !== -1 || text.indexOf('工作室') !== -1 || text.indexOf('私教') !== -1 || text.indexOf('健身') !== -1) {
+    return { businessType: '一對一工作室', customIndustry: text }
+  }
+  return { businessType: DEFAULT_BUSINESS_TYPE, customIndustry: text }
+}
+
+function handleGlideLeadWebhook_(ss, body, urlParams) {
+  var studioName = extractWebhookField_(body, 'studioName', urlParams.studioName)
+  var contactName = extractWebhookField_(body, 'contactName', urlParams.contactName)
+  var contactInfo = extractWebhookField_(body, 'contactInfo', urlParams.contactInfo)
+  var industry = extractWebhookField_(body, 'industry', urlParams.industry)
+  var note = extractWebhookField_(body, 'note', urlParams.note)
+
+  var todayTaipei = Utilities.formatDate(new Date(), TAIPEI_TZ, 'yyyy-MM-dd')
+  var industryResult = normalizeBusinessType_(industry)
+
+  // 清楚整理聯絡方式與顧客需求，方便手機卡片直接閱讀
+  var noteLines = []
+  if (contactInfo) {
+    noteLines.push('聯絡方式：' + contactInfo)
+  }
+  if (industryResult.customIndustry) {
+    noteLines.push('填寫業態：' + industryResult.customIndustry)
+  }
+  if (note) {
+    noteLines.push('需求說明：' + note)
+  }
+
+  var newLead = {
+    id: 'lead-glide-' + new Date().getTime() + '-' + Math.floor(Math.random() * 10000),
+    venueName: studioName || contactName || '體驗版新名單',
+    businessType: industryResult.businessType,
+    source: '星軌體驗版表單',
+    stage: 'trial',
+    contactName: contactName || '未填寫',
+    lastContactDate: todayTaipei,
+    notes: noteLines.join('\n'),
+    convertedClientId: '',
+    updatedBy: 'Glide 自動匯入',
+    createdAt: todayTaipei,
+  }
+
+  var leadsSheet = ss.getSheetByName(SHEET_NAMES.LEADS)
+  ensureSheetHeaders_(leadsSheet, HEADERS.Leads)
+
+  // 依目前標題列順序組出列資料，確保欄位 100% 對齊
+  var currentHeaders = leadsSheet
+    .getRange(1, 1, 1, leadsSheet.getLastColumn())
+    .getValues()[0]
+  var rowValues = currentHeaders.map(function (h) {
+    var key = String(h || '').trim()
+    return newLead[key] !== undefined && newLead[key] !== null
+      ? String(newLead[key])
+      : ''
+  })
+
+  // 插入在第 2 列（標題列正下方），讓最新進來的體驗版名單直接排在漏斗最上方
+  if (leadsSheet.getLastRow() >= 2) {
+    leadsSheet.insertRowBefore(2)
+  }
+  var targetRange = leadsSheet.getRange(2, 1, 1, rowValues.length)
+  targetRange.setNumberFormat('@')
+  targetRange.setValues([rowValues])
+
+  touchSettingsTimestamp_(ss)
+  return newLead
+}
+
+function ensureSheetHeaders_(sheet, expectedHeaders) {
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, expectedHeaders.length).setValues([expectedHeaders])
+    sheet.setFrozenRows(1)
+    sheet.getRange(1, 1, 1, expectedHeaders.length).setFontWeight('bold')
+    return
+  }
+
+  // 若舊版試算表尚未包含新欄位（例如 updatedBy），自動補在最右側避免寫入遺失
+  var lastCol = sheet.getLastColumn()
+  var existing = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) {
+    return String(h || '').trim()
+  })
+  for (var i = 0; i < expectedHeaders.length; i++) {
+    if (existing.indexOf(expectedHeaders[i]) === -1) {
+      lastCol += 1
+      var headerCell = sheet.getRange(1, lastCol)
+      headerCell.setValue(expectedHeaders[i])
+      headerCell.setFontWeight('bold')
+      existing.push(expectedHeaders[i])
+    }
+  }
+}
+
+function touchSettingsTimestamp_(ss) {
+  var sheet = ss.getSheetByName(SHEET_NAMES.SETTINGS)
+  if (!sheet) return
+  var nowIso = new Date().toISOString()
+  var lastRow = sheet.getLastRow()
+  if (lastRow <= 1) {
+    var rows = [
+      ['initialized', 'true', nowIso],
+      ['updatedAt', nowIso, nowIso],
+    ]
+    var r = sheet.getRange(2, 1, rows.length, 3)
+    r.setNumberFormat('@')
+    r.setValues(rows)
+    return
+  }
+  var keys = sheet.getRange(2, 1, lastRow - 1, 1).getValues()
+  var foundUpdatedAt = false
+  var foundInit = false
+  for (var i = 0; i < keys.length; i++) {
+    var k = String(keys[i][0] || '').trim()
+    if (k === 'updatedAt') {
+      sheet.getRange(i + 2, 2, 1, 2).setValues([[nowIso, nowIso]])
+      foundUpdatedAt = true
+    } else if (k === 'initialized') {
+      sheet.getRange(i + 2, 2, 1, 2).setValues([['true', nowIso]])
+      foundInit = true
+    }
+  }
+  if (!foundInit) {
+    sheet.appendRow(['initialized', 'true', nowIso])
+  }
+  if (!foundUpdatedAt) {
+    sheet.appendRow(['updatedAt', nowIso, nowIso])
   }
 }
 
@@ -229,17 +494,12 @@ function ensureAllSheets_(ss) {
     if (!sheet) {
       sheet = ss.insertSheet(name)
     }
-    var expectedHeaders = HEADERS[name]
-    if (sheet.getLastRow() === 0) {
-      sheet.getRange(1, 1, 1, expectedHeaders.length).setValues([expectedHeaders])
-      sheet.setFrozenRows(1)
-      sheet.getRange(1, 1, 1, expectedHeaders.length).setFontWeight('bold')
-    }
+    ensureSheetHeaders_(sheet, HEADERS[name])
   }
 }
 
 function getTimeZone_(ss) {
-  return ss.getSpreadsheetTimeZone() || 'Asia/Taipei'
+  return ss.getSpreadsheetTimeZone() || TAIPEI_TZ
 }
 
 function formatDateCell_(val, tz) {
@@ -339,7 +599,7 @@ function loadAllData_(ss) {
     var lead = {
       id: String(r.id),
       venueName: String(r.venueName || ''),
-      businessType: String(r.businessType || '跆拳道道館'),
+      businessType: String(r.businessType || DEFAULT_BUSINESS_TYPE),
       source: String(r.source || 'Threads'),
       stage: String(r.stage || 'trial'),
       contactName: String(r.contactName || ''),
@@ -365,7 +625,7 @@ function loadAllData_(ss) {
     var client = {
       id: String(c.id),
       venueName: String(c.venueName || ''),
-      businessType: String(c.businessType || '跆拳道道館'),
+      businessType: String(c.businessType || DEFAULT_BUSINESS_TYPE),
       contactName: String(c.contactName || ''),
       plan: String(c.plan || 'founder'),
       contractStartDate: formatDateCell_(c.contractStartDate, tz),
@@ -509,7 +769,7 @@ function saveAllData_(ss, data) {
     return [
       l.id || '',
       l.venueName || '',
-      l.businessType || '跆拳道道館',
+      l.businessType || DEFAULT_BUSINESS_TYPE,
       l.source || 'Threads',
       l.stage || 'trial',
       l.contactName || '',
@@ -533,7 +793,7 @@ function saveAllData_(ss, data) {
       c.id || '',
       c.leadId || '',
       c.venueName || '',
-      c.businessType || '跆拳道道館',
+      c.businessType || DEFAULT_BUSINESS_TYPE,
       c.contactName || '',
       c.plan || 'founder',
       c.contractStartDate || '',

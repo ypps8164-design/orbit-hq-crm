@@ -256,7 +256,7 @@ export function FunnelTab({
 
                   {/* Notes */}
                   {lead.notes && (
-                    <p className="mt-3 rounded-xl bg-[#F8FAFC] px-3 py-2.5 text-xs leading-relaxed text-[#334155]">
+                    <p className="mt-3 whitespace-pre-line rounded-xl bg-[#F8FAFC] px-3 py-2.5 text-xs leading-relaxed text-[#334155]">
                       {lead.notes}
                     </p>
                   )}

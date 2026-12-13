@@ -42,3 +42,25 @@ VITE_GAS_API_TOKEN=你的自訂金鑰（若未設定可留空）
 ```
 
 > **重要提醒**：之後若修改 `Code.gs` 程式碼，必須點選「**部署**」→「**管理部署作業**」→ 點擊編輯圖示 → 版本選「**建立新版本**」再部署，變更才會生效。
+
+---
+
+## 步驟五：串接 Glide「Trigger Webhook」自動匯入體驗版名單
+
+在星軌推廣版表單送出動作加上 **Trigger Webhook**，即可自動寫入 `Leads` 分頁最上方：
+
+- **未設定 `API_TOKEN` 時的 Webhook 網址**：
+  ```text
+  https://script.google.com/macros/s/你的部署ID/exec?action=glide_lead
+  ```
+- **有設定 `API_TOKEN` 時的 Webhook 網址**：
+  ```text
+  https://script.google.com/macros/s/你的部署ID/exec?action=glide_lead&token=你的API_TOKEN
+  ```
+- **Glide Webhook Value / Key 對應清單**（皆選填，支援 `params[key].value` 與扁平 JSON）：
+  - `studioName`：場館或工作室名稱（留空則以聯絡人或「體驗版新名單」替代）
+  - `contactName`：聯絡人姓名
+  - `contactInfo`：聯絡方式（電話、LINE ID 或 Email）
+  - `industry`：業態（`跆拳道道館`／`兒童運動場館`／`一對一工作室`，其餘自動歸類並保留於備註）
+  - `note`：顧客填寫的需求或問題
+
