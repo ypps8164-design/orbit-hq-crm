@@ -54,7 +54,7 @@ export function KpiHeroHeader({
             : '同步異常'
 
   return (
-    <header className="px-4 pt-3 pb-1">
+    <header className="px-4 pb-1 pt-safe-header">
       <div className="mx-auto max-w-3xl rounded-2xl bg-gradient-to-br from-[#1C2541] via-[#212E52] to-[#26355D] p-4 sm:p-5 text-white shadow-[0_10px_28px_rgba(28,37,65,0.22)]">
         {/* Top Brand Row */}
         <div className="flex items-center justify-between gap-2.5">

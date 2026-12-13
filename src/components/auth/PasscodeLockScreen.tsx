@@ -38,7 +38,7 @@ export function PasscodeLockScreen({
   }
 
   return (
-    <div className="flex min-h-dvh flex-col items-center justify-start bg-gradient-to-br from-[#1C2541] via-[#212E52] to-[#26355D] px-4 pt-12 pb-10 sm:justify-center sm:pt-10">
+    <div className="flex min-h-dvh flex-col items-center justify-start bg-gradient-to-br from-[#1C2541] via-[#212E52] to-[#26355D] px-4 pb-10 pt-safe-lock sm:justify-center sm:pt-10">
       <div className="w-full max-w-sm">
         {/* Brand Identity */}
         <div className="mb-6 flex flex-col items-center text-center">

@@ -44,7 +44,7 @@ export function FullScreenModal({
       {/* Mobile: Full-screen slide-up; Desktop: Centered dialog */}
       <div className="animate-slide-up flex h-full w-full flex-col bg-white md:h-auto md:max-h-[88vh] md:max-w-lg md:rounded-2xl md:shadow-2xl">
         {/* Sticky Header */}
-        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200/80 bg-white px-4 py-3.5 pt-safe md:rounded-t-2xl">
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-200/80 bg-white px-4 pb-3.5 pt-safe-modal md:rounded-t-2xl md:pt-3.5">
           <div className="min-w-0">
             <h2 className="truncate text-[16px] font-bold text-[#0F172A]">
               {title}

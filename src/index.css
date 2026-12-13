@@ -41,12 +41,26 @@
   display: none;
 }
 
-.pb-safe {
-  padding-bottom: env(safe-area-inset-bottom, 0px);
-}
+@layer utilities {
+  .pb-safe {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
 
-.pt-safe {
-  padding-top: env(safe-area-inset-top, 0px);
+  .pt-safe {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+
+  .pt-safe-header {
+    padding-top: calc(env(safe-area-inset-top, 0px) + 16px);
+  }
+
+  .pt-safe-modal {
+    padding-top: calc(env(safe-area-inset-top, 0px) + 14px);
+  }
+
+  .pt-safe-lock {
+    padding-top: calc(env(safe-area-inset-top, 0px) + 48px);
+  }
 }
 
 @keyframes slideUpModal {
